@@ -390,11 +390,27 @@ def test_fastapi_http_end_to_end(tmp_path: Path) -> None:  # noqa: PLR0915
     r_dash = client.get("/api/dashboard")
     assert r_dash.status_code == 200
     dash = r_dash.json()
+    assert dash["active_period"] == "30d"
+    assert "30d" in dash["available_periods"]
+    assert "all" in dash["available_periods"]
+    assert "2026-07" in dash["available_periods"]
     assert dash["liquid_balance_cents"] == 950103
     assert dash["safe_to_spend_cents"] >= 0
     assert dash["income_cents"] == 750000
     assert len(dash["account_balances"]) == 2
     assert len(dash["by_category"]) > 0
+    assert len(dash["statements"]) == 2
+    assert len(dash["recent_transactions"]) > 0
+
+    r_dash_all = client.get("/api/dashboard?period=all")
+    assert r_dash_all.status_code == 200
+    assert r_dash_all.json()["active_period"] == "all"
+
+    r_reapply = client.post("/api/rules/reapply")
+    assert r_reapply.status_code == 200
+    reapply_data = r_reapply.json()
+    assert "scanned" in reapply_data
+    assert "updated" in reapply_data
 
     # Seed one uncategorized transaction via a small valid OFX file
     unknown_ofx = (
@@ -440,6 +456,7 @@ def test_fastapi_http_end_to_end(tmp_path: Path) -> None:  # noqa: PLR0915
     assert r_lock.json()["unlocked"] is False
     assert client.get("/api/dashboard").status_code == 423
     assert client.get("/api/review").status_code == 423
+    assert client.post("/api/rules/reapply").status_code == 423
     _ = acct_id
 
 

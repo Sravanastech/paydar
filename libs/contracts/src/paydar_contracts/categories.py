@@ -28,9 +28,11 @@ SEED_CATEGORIES: tuple[SeedCategory, ...] = (
     # Parentless leaves
     SeedCategory("uncategorized", "Uncategorized", None, False, "unassigned", 0),
     SeedCategory("income_paycheck", "Paycheck & Salary", None, False, "income", 10),
+    SeedCategory("income_side_hustle", "Side Hustle & Freelance", None, False, "income", 15),
     SeedCategory("rewards_cashback", "Rewards & Cashback", None, False, "income", 20),
     SeedCategory("p2p_reimbursement", "Reimbursements & Splits", None, False, "income", 25),
     SeedCategory("housing_rent", "Housing & Rent", None, False, "needs", 30),
+    SeedCategory("housing_hoa", "HOA & Property Fees", None, False, "needs", 32),
     SeedCategory("home_improvement", "Home Improvement & Services", None, False, "needs", 35),
     SeedCategory("groceries", "Groceries", None, False, "needs", 40),
     SeedCategory("utilities_bills", "Utilities & Bills", None, False, "needs", 50),
@@ -42,6 +44,7 @@ SEED_CATEGORIES: tuple[SeedCategory, ...] = (
     SeedCategory("pets", "Pets & Vet", None, False, "needs", 95),
     SeedCategory("business_work", "Business & Work Expenses", None, False, "needs", 98),
     SeedCategory("restaurants_dining", "Restaurants & Dining", None, False, "wants", 100),
+    SeedCategory("food_delivery", "Food Delivery (Apps)", None, False, "wants", 102),
     SeedCategory("coffee_bars", "Coffee, Cafes & Bars", None, False, "wants", 105),
     SeedCategory("shopping_lifestyle", "Shopping & Lifestyle", None, False, "wants", 110),
     SeedCategory("clothing_apparel", "Clothing & Apparel", None, False, "wants", 112),
@@ -52,13 +55,23 @@ SEED_CATEGORIES: tuple[SeedCategory, ...] = (
     SeedCategory("cash_atm", "Cash & ATM", None, False, "wants", 135),
     SeedCategory("fees_interest", "Fees & Interest", None, False, "debt", 140),
     SeedCategory("loans_debt_payment", "Loans & Debt Payment", None, False, "debt", 150),
+    SeedCategory("bnpl_installments", "BNPL & Installments", None, False, "debt", 152),
+    SeedCategory("student_loans", "Student Loans", None, False, "debt", 155),
     SeedCategory("internal_transfer", "Internal Transfer", None, False, "transfer", 160),
-    # Container: P2P Payments (Zelle, Venmo, Cash App, PayPal)
+    # Container: P2P Payments (Zelle, Venmo, Cash App, PayPal, Remittances)
     SeedCategory("p2p_transfers", "P2P Payments", None, True, None, 170),
     SeedCategory("p2p_zelle", "Zelle", "p2p_transfers", False, "wants", 171),
     SeedCategory("p2p_venmo", "Venmo", "p2p_transfers", False, "wants", 172),
     SeedCategory("p2p_cashapp_paypal", "Cash App & PayPal", "p2p_transfers", False, "wants", 173),
-    # Container: Subscriptions & Tech (AI Tools, Cloud/SaaS, Memberships, News)
+    SeedCategory(
+        "p2p_remittances",
+        "Remittances & International",
+        "p2p_transfers",
+        False,
+        "needs",
+        174,
+    ),
+    # Container: Subscriptions & Tech (AI Tools, Cloud/SaaS, Memberships, News, Smart Home)
     SeedCategory("subscriptions_tech", "Subscriptions & Tech", None, True, None, 180),
     SeedCategory("sub_ai_tools", "AI Subscriptions", "subscriptions_tech", False, "wants", 181),
     SeedCategory(
@@ -68,24 +81,35 @@ SEED_CATEGORIES: tuple[SeedCategory, ...] = (
         "sub_memberships", "Memberships & Delivery", "subscriptions_tech", False, "wants", 183
     ),
     SeedCategory("sub_news_media", "News & Media", "subscriptions_tech", False, "wants", 184),
+    SeedCategory(
+        "sub_smart_home",
+        "Home Security & Smart Home",
+        "subscriptions_tech",
+        False,
+        "needs",
+        185,
+    ),
     # Container: Auto & Vehicle
     SeedCategory("auto_vehicle", "Auto & Vehicle", None, True, None, 190),
     SeedCategory("auto_loan_payment", "Auto Loan & Lease", "auto_vehicle", False, "debt", 191),
     SeedCategory(
         "auto_maintenance", "Auto Maintenance & Repairs", "auto_vehicle", False, "needs", 192
     ),
-    # Container: Investments (2 leaves)
+    SeedCategory("auto_tolls", "Tolls & E-ZPass", "auto_vehicle", False, "needs", 193),
+    # Container: Investments (3 leaves)
     SeedCategory("investments", "Investments", None, True, None, 200),
     SeedCategory(
         "inv_dividends_interest", "Dividends & Interest", "investments", False, "income", 201
     ),
     SeedCategory("inv_contributions", "Contributions", "investments", False, "savings", 202),
-    # Container: Travel (4 leaves)
+    SeedCategory("inv_crypto", "Digital Assets & Crypto", "investments", False, "savings", 203),
+    # Container: Travel (5 leaves)
     SeedCategory("travel", "Travel", None, True, None, 210),
     SeedCategory("travel_rideshare_taxi", "Rideshare & Taxi", "travel", False, "wants", 211),
     SeedCategory("travel_fuel", "Fuel", "travel", False, "needs", 212),
     SeedCategory("travel_parking_transit", "Parking & Transit", "travel", False, "needs", 213),
     SeedCategory("travel_flights_lodging", "Flights & Lodging", "travel", False, "wants", 214),
+    SeedCategory("travel_ev_charging", "EV Charging", "travel", False, "needs", 215),
     # Container: Entertainment (3 leaves)
     SeedCategory("entertainment", "Entertainment", None, True, None, 220),
     SeedCategory("ent_streaming", "Streaming", "entertainment", False, "wants", 221),

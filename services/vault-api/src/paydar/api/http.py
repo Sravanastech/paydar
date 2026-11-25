@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from paydar.advisor.engine import compute_financial_health
 from paydar.advisor.privacy import CoarsenMode, build_outbound_payload
-from paydar.categorize.rules import apply_correction_and_learn
+from paydar.categorize.rules import apply_correction_and_learn, reapply_categorization
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
 from paydar.crypto.throttle import UnlockThrottled
@@ -32,6 +32,8 @@ _DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[4] / "parser" / "profil
 _LIABILITY_TYPES = frozenset({"credit_card", "loan", "mortgage"})
 _ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".csv", ".ofx", ".qfx"})
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+_YEAR_MONTH_LEN = 7
+_RECENT_TX_LIMIT = 50
 _CSP_HEADER = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 
 
@@ -231,19 +233,39 @@ def create_app(  # noqa: PLR0915
         return {"unlocked": False}
 
     @app.get("/api/dashboard")
-    def get_dashboard() -> dict[str, Any]:
+    def get_dashboard(period: str = "30d") -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
-            report = compute_dashboard_insights(vault)
+            report = compute_dashboard_insights(vault, period=period)
             with vault.read() as conn:
                 repos = Repos(conn)
                 categories = repos.list_categories(active_only=True)
                 accounts = repos.list_accounts(active_only=True)
+                statements = repos.list_statements()
+                transactions = repos.list_transactions()
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
 
         cat_names = {c.category_id: c.name for c in categories}
+        account_labels = {a.account_id: a.display_label for a in accounts}
+        balance_by_account = {b.account_id: b.balance_cents for b in report.account_balances}
+        unique_months = sorted(
+            {
+                t.tx_date[:_YEAR_MONTH_LEN]
+                for t in transactions
+                if len(t.tx_date) >= _YEAR_MONTH_LEN
+            },
+            reverse=True,
+        )
+        available_periods = ["30d", "all", *unique_months]
+        recent_txs = sorted(
+            transactions,
+            key=lambda t: (t.tx_date, t.post_date, t.tx_id),
+            reverse=True,
+        )[:_RECENT_TX_LIMIT]
         return {
+            "active_period": period,
+            "available_periods": available_periods,
             "safe_to_spend_cents": report.safe_to_spend_cents,
             "liquid_balance_cents": report.liquid_balance_cents,
             "upcoming_bills_cents": report.upcoming_bills_cents,
@@ -280,8 +302,38 @@ def create_app(  # noqa: PLR0915
                     "account_type": a.account_type,
                     "last4": a.last4,
                     "include_in_sts": a.include_in_sts,
+                    "balance_cents": balance_by_account.get(a.account_id),
                 }
                 for a in accounts
+            ],
+            "statements": [
+                {
+                    "statement_id": s.statement_id,
+                    "account_id": s.account_id,
+                    "account_label": account_labels.get(s.account_id, s.account_id),
+                    "period_start": s.period_start,
+                    "period_end": s.period_end,
+                    "recon_status": s.recon_status,
+                    "recon_delta_cents": s.recon_delta_cents,
+                    "closing_balance_cents": s.closing_balance_cents,
+                }
+                for s in statements
+            ],
+            "recent_transactions": [
+                {
+                    "tx_id": t.tx_id,
+                    "account_id": t.account_id,
+                    "tx_date": t.tx_date,
+                    "post_date": t.post_date,
+                    "raw_description": t.raw_description,
+                    "normalized_merchant": t.normalized_merchant,
+                    "amount_cents": t.amount_cents,
+                    "category_id": t.category_id,
+                    "direction": t.direction,
+                    "needs_review": t.needs_review,
+                    "review_reason": t.review_reason,
+                }
+                for t in recent_txs
             ],
             "categories": [
                 {
@@ -356,6 +408,15 @@ def create_app(  # noqa: PLR0915
             "rule_created": rule_created,
             "retroactive_count": retroactive_count,
         }
+
+    @app.post("/api/rules/reapply")
+    def post_reapply_rules() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            result = reapply_categorization(vault)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        return dict(result)
 
     @app.post("/api/accounts")
     def post_accounts(body: CreateAccountBody) -> dict[str, Any]:

@@ -159,6 +159,25 @@
 
         <!-- TAB 1: COCKPIT -->
         <section id="tab-cockpit" class="tab-panel" aria-label="Financial Cockpit">
+          <div class="section-header cockpit-header">
+            <div>
+              <h1 class="section-title">Financial Cockpit</h1>
+              <p class="section-subtitle">Exact integer-cent cash flow, Safe-to-Spend, and category visibility.</p>
+            </div>
+            <div class="cockpit-controls">
+              <button id="btn-cockpit-auto-classify" type="button" class="btn btn-ghost btn-sm" hidden>
+                Auto-Classify
+              </button>
+              <label class="period-select-wrap" for="cockpit-period-select">
+                <span class="period-select-label">Period</span>
+                <select id="cockpit-period-select" class="period-select" aria-label="Dashboard period">
+                  <option value="30d">Last 30 Days</option>
+                  <option value="all">All Imported</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
           <!-- Hero Safe-to-Spend Card -->
           <div class="card hero-card">
             <div class="hero-top">
@@ -244,10 +263,15 @@
               <h1 class="section-title">Review Queue</h1>
               <p id="review-subtitle" class="section-subtitle">Categorize unreviewed transactions and teach Paydar local merchant rules.</p>
             </div>
-            <div class="shortcut-bar" aria-label="Keyboard shortcuts">
-              <span><kbd class="kbd-hint">J</kbd>/<kbd class="kbd-hint">K</kbd> Navigate</span>
-              <span><kbd class="kbd-hint">R</kbd> Toggle Rule</span>
-              <span><kbd class="kbd-hint">Enter</kbd> Save</span>
+            <div class="review-header-actions">
+              <button id="btn-auto-classify" type="button" class="btn btn-primary btn-sm">
+                Auto-Classify
+              </button>
+              <div class="shortcut-bar" aria-label="Keyboard shortcuts">
+                <span><kbd class="kbd-hint">J</kbd>/<kbd class="kbd-hint">K</kbd> Navigate</span>
+                <span><kbd class="kbd-hint">R</kbd> Toggle Rule</span>
+                <span><kbd class="kbd-hint">Enter</kbd> Save</span>
+              </div>
             </div>
           </div>
 

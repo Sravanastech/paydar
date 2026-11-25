@@ -9,11 +9,13 @@
     advisorPreview: null,
     categoryMap: new Map(),
     activeTab: "cockpit",
+    activePeriod: "30d",
     selectedReviewIndex: 0,
     privacyBlur: false,
     unlockMeta: null,
     scanning: false,
     uploading: false,
+    reapplying: false,
   };
 
   const els = {
@@ -53,6 +55,8 @@
     tabAdvisor: document.getElementById("tab-advisor"),
 
     heroProvisionalBadge: document.getElementById("hero-provisional-badge"),
+    cockpitPeriodSelect: document.getElementById("cockpit-period-select"),
+    btnCockpitAutoClassify: document.getElementById("btn-cockpit-auto-classify"),
     heroAsOf: document.getElementById("hero-as-of"),
     heroSafeAmount: document.getElementById("hero-safe-amount"),
     heroLiquid: document.getElementById("hero-liquid"),
@@ -67,6 +71,7 @@
     btnGotoReview: document.getElementById("btn-goto-review"),
 
     reviewSubtitle: document.getElementById("review-subtitle"),
+    btnAutoClassify: document.getElementById("btn-auto-classify"),
     reviewEmpty: document.getElementById("review-empty"),
     reviewList: document.getElementById("review-list"),
     btnReviewBackCockpit: document.getElementById("btn-review-back-cockpit"),
@@ -145,6 +150,20 @@
 
   function formatTimestamp(isoString) {
     if (!isoString) return "No statements imported yet";
+    const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoString).trim());
+    if (dateOnlyMatch) {
+      const year = Number(dateOnlyMatch[1]);
+      const month = Number(dateOnlyMatch[2]);
+      const day = Number(dateOnlyMatch[3]);
+      const localDate = new Date(year, month - 1, day);
+      if (!Number.isNaN(localDate.getTime())) {
+        return `As of ${localDate.toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        })}`;
+      }
+    }
     const parsed = new Date(isoString);
     if (Number.isNaN(parsed.getTime())) return `As of ${isoString}`;
     return `As of ${parsed.toLocaleString("en-US", {
@@ -154,6 +173,22 @@
       hour: "numeric",
       minute: "2-digit",
     })}`;
+  }
+
+  function formatPeriodLabel(period) {
+    if (period === "30d") return "Last 30 Days";
+    if (period === "all") return "All Imported";
+    const match = /^(\d{4})-(\d{2})$/.exec(String(period || ""));
+    if (match) {
+      const localDate = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+      if (!Number.isNaN(localDate.getTime())) {
+        return localDate.toLocaleDateString("en-US", {
+          month: "short",
+          year: "numeric",
+        });
+      }
+    }
+    return String(period || "Last 30 Days");
   }
 
   function formatCategoryLabel(categoryId) {
@@ -301,15 +336,19 @@
   }
 
   async function loadUnlockedData() {
+    const periodParam = encodeURIComponent(state.activePeriod || "30d");
     const [status, dashboard, review, advisorHealth] = await Promise.all([
       apiFetch("/api/status"),
-      apiFetch("/api/dashboard"),
+      apiFetch(`/api/dashboard?period=${periodParam}`),
       apiFetch("/api/review"),
       apiFetch("/api/advisor/health").catch(() => null),
     ]);
 
     state.status = status;
     state.dashboard = dashboard;
+    if (dashboard && dashboard.active_period) {
+      state.activePeriod = dashboard.active_period;
+    }
     state.review = review;
     state.advisorHealth = advisorHealth;
     state.categoryMap = new Map();
@@ -325,6 +364,49 @@
     renderReviewQueue();
     renderAccountsAndStatements();
     renderAdvisor();
+  }
+
+  async function loadDashboardForPeriod(period) {
+    const nextPeriod = period || "30d";
+    state.activePeriod = nextPeriod;
+    try {
+      const dashboard = await apiFetch(`/api/dashboard?period=${encodeURIComponent(nextPeriod)}`);
+      state.dashboard = dashboard;
+      if (dashboard && dashboard.active_period) {
+        state.activePeriod = dashboard.active_period;
+      }
+      renderCockpit();
+      renderAccountsAndStatements();
+    } catch (err) {
+      showToast(err.message || "Failed to reload period.", "rose");
+    }
+  }
+
+  async function handleAutoClassify() {
+    if (state.reapplying) return;
+    state.reapplying = true;
+    const buttons = [els.btnAutoClassify, els.btnCockpitAutoClassify].filter(Boolean);
+    for (const btn of buttons) {
+      btn.disabled = true;
+      btn.textContent = "Classifying\u2026";
+    }
+    try {
+      const result = await apiFetch("/api/rules/reapply", { method: "POST" });
+      const updated = Number(result && result.updated ? result.updated : 0);
+      showToast(
+        `Auto-classified ${updated} transaction${updated === 1 ? "" : "s"}`,
+        updated > 0 ? "emerald" : "default"
+      );
+      await loadUnlockedData();
+    } catch (err) {
+      showToast(err.message || "Auto-classify failed.", "rose");
+    } finally {
+      state.reapplying = false;
+      for (const btn of buttons) {
+        btn.disabled = false;
+        btn.textContent = "Auto-Classify";
+      }
+    }
   }
 
   function renderStatusMeta() {
@@ -412,6 +494,24 @@
       els.kpiReconPill.textContent = "Pending";
     }
 
+    // Period selector
+    if (els.cockpitPeriodSelect) {
+      const periods =
+        Array.isArray(d.available_periods) && d.available_periods.length > 0
+          ? d.available_periods
+          : ["30d", "all"];
+      const activePeriod = d.active_period || state.activePeriod || "30d";
+      clearNode(els.cockpitPeriodSelect);
+      for (const period of periods) {
+        const option = document.createElement("option");
+        option.value = period;
+        option.textContent = formatPeriodLabel(period);
+        if (period === activePeriod) option.selected = true;
+        els.cockpitPeriodSelect.appendChild(option);
+      }
+      els.cockpitPeriodSelect.value = activePeriod;
+    }
+
     // Review badge
     const reviewCount = Number(
       state.review && Array.isArray(state.review.items)
@@ -423,9 +523,11 @@
       els.navReviewBadge.hidden = false;
       els.btnGotoReview.textContent = `Review ${reviewCount} flagged`;
       els.btnGotoReview.hidden = false;
+      if (els.btnCockpitAutoClassify) els.btnCockpitAutoClassify.hidden = false;
     } else {
       els.navReviewBadge.hidden = true;
       els.btnGotoReview.hidden = true;
+      if (els.btnCockpitAutoClassify) els.btnCockpitAutoClassify.hidden = true;
     }
 
     renderCategoryChart(Array.isArray(d.by_category) ? d.by_category : []);
@@ -1396,6 +1498,17 @@
     }
 
     els.btnGotoReview.addEventListener("click", () => setActiveTab("review"));
+    if (els.cockpitPeriodSelect) {
+      els.cockpitPeriodSelect.addEventListener("change", () => {
+        loadDashboardForPeriod(els.cockpitPeriodSelect.value);
+      });
+    }
+    if (els.btnAutoClassify) {
+      els.btnAutoClassify.addEventListener("click", handleAutoClassify);
+    }
+    if (els.btnCockpitAutoClassify) {
+      els.btnCockpitAutoClassify.addEventListener("click", handleAutoClassify);
+    }
     els.btnReviewBackCockpit.addEventListener("click", () => setActiveTab("cockpit"));
     els.btnReviewScan.addEventListener("click", () => runInboxScan("retain"));
     els.btnQuickScan.addEventListener("click", () => runInboxScan("retain"));

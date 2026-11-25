@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from paydar.store.repos import CategorizationRuleRow, NewCategorizationRule, Repos
@@ -10,17 +11,21 @@ from paydar.store.vault import Vault
 RuleRow = CategorizationRuleRow
 
 SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
-    # Income
+    # Income & Side Hustle
     ("DIRECT DEPOSIT", "contains", "income_paycheck"),
     ("PAYROLL", "contains", "income_paycheck"),
     ("DIR DEP", "contains", "income_paycheck"),
+    ("UPWORK", "contains", "income_side_hustle"),
+    ("STRIPE", "contains", "income_side_hustle"),
     ("CASHBACK", "contains", "rewards_cashback"),
     ("REWARDS CREDIT", "contains", "rewards_cashback"),
-    # Housing
+    # Housing & HOA
     ("RENT", "contains", "housing_rent"),
     ("APARTMENT", "contains", "housing_rent"),
     ("APTS", "contains", "housing_rent"),
     ("MORTGAGE", "contains", "housing_rent"),
+    ("HOA", "contains", "housing_hoa"),
+    ("HOMEOWNERS ASSOC", "contains", "housing_hoa"),
     # Groceries
     ("WHOLE FOODS", "contains", "groceries"),
     ("WHOLEFDS", "contains", "groceries"),
@@ -30,12 +35,17 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("HEB", "contains", "groceries"),
     ("SAFEWAY", "contains", "groceries"),
     ("PUBLIX", "contains", "groceries"),
-    # P2P Payments (Zelle, Venmo, Cash App, PayPal)
+    # P2P Payments & Remittances
     ("ZELLE", "contains", "p2p_zelle"),
     ("VENMO", "contains", "p2p_venmo"),
     ("CASH APP", "contains", "p2p_cashapp_paypal"),
     ("CASHAPP", "contains", "p2p_cashapp_paypal"),
     ("PAYPAL", "contains", "p2p_cashapp_paypal"),
+    ("WISE", "contains", "p2p_remittances"),
+    ("REMITLY", "contains", "p2p_remittances"),
+    ("XOOM", "contains", "p2p_remittances"),
+    ("WESTERN UNION", "contains", "p2p_remittances"),
+    ("SENDWAVE", "contains", "p2p_remittances"),
     # AI Subscriptions
     ("OPENAI", "contains", "sub_ai_tools"),
     ("CHATGPT", "contains", "sub_ai_tools"),
@@ -55,12 +65,39 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("DROPBOX", "contains", "sub_software_cloud"),
     ("1PASSWORD", "contains", "sub_software_cloud"),
     ("GITHUB", "contains", "sub_software_cloud"),
-    # Memberships & News
+    # Memberships, News & Smart Home
     ("AMAZON PRIME", "contains", "sub_memberships"),
     ("DASHPASS", "contains", "sub_memberships"),
     ("UBER ONE", "contains", "sub_memberships"),
     ("NYTIMES", "contains", "sub_news_media"),
     ("SUBSTACK", "contains", "sub_news_media"),
+    ("RING", "equals", "sub_smart_home"),
+    ("RING ", "prefix", "sub_smart_home"),
+    ("RING.COM", "contains", "sub_smart_home"),
+    ("RING PROTECT", "contains", "sub_smart_home"),
+    ("RING ALARM", "contains", "sub_smart_home"),
+    ("RING LLC", "contains", "sub_smart_home"),
+    ("SIMPLISAFE", "contains", "sub_smart_home"),
+    ("ADT", "contains", "sub_smart_home"),
+    ("STARLINK", "contains", "sub_smart_home"),
+    # Food Delivery (must precede UBER rideshare rule)
+    ("DOORDASH", "contains", "food_delivery"),
+    ("UBER EATS", "contains", "food_delivery"),
+    ("GRUBHUB", "contains", "food_delivery"),
+    ("INSTACART", "contains", "food_delivery"),
+    # BNPL & Student Loans
+    ("KLARNA", "contains", "bnpl_installments"),
+    ("AFFIRM", "contains", "bnpl_installments"),
+    ("AFTERPAY", "contains", "bnpl_installments"),
+    ("SEZZLE", "contains", "bnpl_installments"),
+    ("MOHELA", "contains", "student_loans"),
+    ("NELNET", "contains", "student_loans"),
+    ("AIDVANTAGE", "contains", "student_loans"),
+    ("NAVIENT", "contains", "student_loans"),
+    # Digital Assets & Crypto
+    ("COINBASE", "contains", "inv_crypto"),
+    ("KRAKEN", "contains", "inv_crypto"),
+    ("ROBINHOOD CRYPTO", "contains", "inv_crypto"),
     # Streaming & Entertainment
     ("NETFLIX", "contains", "ent_streaming"),
     ("SPOTIFY", "contains", "ent_streaming"),
@@ -70,9 +107,17 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("YOUTUBE PREMIUM", "contains", "ent_streaming"),
     ("AMC THEATRES", "contains", "ent_movies_events"),
     ("STEAM GAMES", "contains", "ent_games"),
-    # Travel & Fuel
+    # Travel, Fuel, EV Charging & Tolls
     ("UBER", "contains", "travel_rideshare_taxi"),
     ("LYFT", "contains", "travel_rideshare_taxi"),
+    ("TESLA SUPERCHARGER", "contains", "travel_ev_charging"),
+    ("CHARGEPOINT", "contains", "travel_ev_charging"),
+    ("ELECTRIFY AMERICA", "contains", "travel_ev_charging"),
+    ("EVGO", "contains", "travel_ev_charging"),
+    ("E-ZPASS", "contains", "auto_tolls"),
+    ("EZPASS", "contains", "auto_tolls"),
+    ("FASTRAK", "contains", "auto_tolls"),
+    ("SUNPASS", "contains", "auto_tolls"),
     ("SHELL", "contains", "travel_fuel"),
     ("CHEVRON", "contains", "travel_fuel"),
     ("EXXON", "contains", "travel_fuel"),
@@ -104,7 +149,6 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("STARBUCKS", "contains", "coffee_bars"),
     ("DUNKIN", "contains", "coffee_bars"),
     ("CHIPOTLE", "contains", "restaurants_dining"),
-    ("DOORDASH", "contains", "restaurants_dining"),
     ("PIZZERIA", "contains", "restaurants_dining"),
     ("RESTAURANT", "contains", "restaurants_dining"),
     ("CAFE", "contains", "coffee_bars"),
@@ -122,8 +166,165 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     # Fees & Interest
     ("LATE FEE", "contains", "fees_interest"),
     ("ANNUAL FEE", "contains", "fees_interest"),
-    ("INTEREST", "contains", "fees_interest"),
+    ("INTEREST CHARGE", "contains", "fees_interest"),
 )
+
+_SEMANTIC_KEYWORD_WEIGHTS: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = (
+    (
+        "restaurants_dining",
+        (
+            ("BAR & GRILL", 3),
+            ("GRILL", 2),
+            ("BISTRO", 2),
+            ("TACO", 2),
+            ("SUSHI", 2),
+            ("PIZZA", 2),
+            ("PIZZERIA", 2),
+            ("CREPES", 2),
+            ("BAKERY", 2),
+            ("KITCHEN", 2),
+            ("DINER", 2),
+            ("BURGER", 2),
+            ("THAI", 2),
+            ("INDIAN", 2),
+            ("RAMEN", 2),
+            ("STEAKHOUSE", 2),
+            ("PUB", 2),
+            ("EATERY", 2),
+            ("NOODLE", 2),
+            ("CURRY", 2),
+        ),
+    ),
+    (
+        "groceries",
+        (
+            ("GROCERY", 2),
+            ("MARKET", 2),
+            ("SUPERMARKET", 2),
+            ("FRESH", 2),
+            ("FOODS", 2),
+            ("PRODUCE", 2),
+            ("MART", 2),
+            ("TRADER", 2),
+            ("ORGANIC", 2),
+        ),
+    ),
+    (
+        "personal_care",
+        (
+            ("MASSAGE", 2),
+            ("SALON", 2),
+            ("SPA", 2),
+            ("BARBER", 2),
+            ("NAIL", 2),
+            ("HAIR", 2),
+            ("BEAUTY", 2),
+            ("SKIN", 2),
+        ),
+    ),
+    (
+        "travel_flights_lodging",
+        (
+            ("NATL PARK", 3),
+            ("AIRLINE", 2),
+            ("AIRWAYS", 2),
+            ("FLIGHT", 2),
+            ("HOTEL", 2),
+            ("RESORT", 2),
+            ("AIRBNB", 2),
+            ("LODGE", 2),
+            ("TOURISM", 2),
+            ("PARK", 1),
+        ),
+    ),
+    (
+        "travel_fuel",
+        (
+            ("FUEL", 2),
+            ("GAS", 2),
+            ("PETROL", 2),
+            ("EXXON", 2),
+            ("MOBIL", 2),
+            ("VALERO", 2),
+            ("SUNOCO", 2),
+            ("SPEEDWAY", 2),
+            ("MARATHON", 2),
+        ),
+    ),
+    (
+        "healthcare",
+        (
+            ("URGENT CARE", 3),
+            ("CLINIC", 2),
+            ("DENTAL", 2),
+            ("DENTIST", 2),
+            ("HOSPITAL", 2),
+            ("MEDICAL", 2),
+            ("DOCTOR", 2),
+            ("OPTICAL", 2),
+            ("VISION", 2),
+            ("LABS", 2),
+        ),
+    ),
+    (
+        "auto_maintenance",
+        (
+            ("CAR WASH", 3),
+            ("AUTO", 2),
+            ("TIRE", 2),
+            ("LUBE", 2),
+            ("MOTORS", 2),
+            ("MECHANIC", 2),
+            ("TRANSMISSION", 2),
+            ("BRAKE", 2),
+        ),
+    ),
+    (
+        "internal_transfer",
+        (
+            ("ONLINE PAYMENT", 3),
+            ("TRANSFER TO", 3),
+            ("TRANSFER FROM", 3),
+            ("CCPYMT", 2),
+            ("EPAY", 2),
+            ("EPAYMENT", 2),
+            ("AUTOPAY", 2),
+        ),
+    ),
+    (
+        "inv_dividends_interest",
+        (
+            ("INTEREST PAID", 3),
+            ("MONTHLY INTEREST", 3),
+        ),
+    ),
+    (
+        "fees_interest",
+        (
+            ("LATE FEE", 3),
+            ("FINANCE CHARGE", 3),
+            ("WIRE FEE", 3),
+            ("OVERDRAFT", 2),
+        ),
+    ),
+)
+
+
+def _compile_keyword_pattern(keyword: str) -> re.Pattern[str]:
+    escaped = re.escape(keyword)
+    plural_suffix = "" if " " in keyword or keyword.endswith("S") else "S?"
+    return re.compile(rf"(?<![A-Z0-9]){escaped}{plural_suffix}(?![A-Z0-9])")
+
+
+_COMPILED_SEMANTIC_RULES: tuple[tuple[str, tuple[tuple[re.Pattern[str], int], ...]], ...] = tuple(
+    (
+        category_id,
+        tuple((_compile_keyword_pattern(kw), weight) for kw, weight in keywords),
+    )
+    for category_id, keywords in _SEMANTIC_KEYWORD_WEIGHTS
+)
+
+_REAPPLIABLE_SOURCES: frozenset[str] = frozenset({"uncategorized", "system_rule", "predicted"})
 
 
 def _matches(pattern: str, match_type: str, haystack: str) -> bool:
@@ -137,12 +338,46 @@ def _matches(pattern: str, match_type: str, haystack: str) -> bool:
     return norm_pat in haystack
 
 
+def predict_category(
+    raw_description: str,
+    normalized_merchant: str,
+) -> tuple[str, int] | None:
+    """Deterministic weighted keyword/token semantic predictor for unseen merchants.
+
+    Returns (category_id, score) for the highest-scoring semantic match, or None.
+    """
+    combined = " ".join(
+        part
+        for part in (normalized_merchant.strip().upper(), raw_description.strip().upper())
+        if part
+    )
+    if not combined:
+        return None
+    normalized_text = re.sub(r"\s+", " ", combined)
+
+    best_category: str | None = None
+    best_score = 0
+    for category_id, compiled_keywords in _COMPILED_SEMANTIC_RULES:
+        score = sum(
+            weight
+            for pattern, weight in compiled_keywords
+            if pattern.search(normalized_text) is not None
+        )
+        if score > best_score:
+            best_score = score
+            best_category = category_id
+
+    if best_category is None:
+        return None
+    return best_category, best_score
+
+
 def categorize_description(
     raw_description: str,
     normalized_merchant: str,
     user_rules: Sequence[RuleRow] = (),
 ) -> tuple[str, str, bool, str | None]:
-    """Categorize a transaction description using user rules first, then system rules.
+    """Categorize a transaction description using user rules, system rules, then semantic predictor.
 
     Returns (category_id, source, needs_review, review_reason).
     """
@@ -169,7 +404,52 @@ def categorize_description(
                 return category_id, "system_rule", True, "low_confidence"
             return category_id, "system_rule", False, None
 
+    prediction = predict_category(raw_description, normalized_merchant)
+    if prediction is not None:
+        predicted_category_id, _score = prediction
+        return predicted_category_id, "predicted", True, "low_confidence"
+
     return "uncategorized", "uncategorized", True, "uncategorized"
+
+
+def reapply_categorization(vault: Vault) -> dict[str, int]:
+    """Re-run categorization over non-manual transactions without overwriting user/rule tags."""
+    scanned = 0
+    updated = 0
+    with vault.write() as conn:
+        repos = Repos(conn)
+        user_rules = repos.list_active_rules()
+        for tx in repos.list_transactions():
+            if tx.categorization_source not in _REAPPLIABLE_SOURCES:
+                continue
+            scanned += 1
+            category_id, source, needs_review, review_reason = categorize_description(
+                tx.raw_description,
+                tx.normalized_merchant,
+                user_rules,
+            )
+            if (
+                category_id != tx.category_id
+                or source != tx.categorization_source
+                or needs_review != tx.needs_review
+                or review_reason != tx.review_reason
+            ):
+                repos.update_transaction_category(
+                    tx.tx_id,
+                    category_id=category_id,
+                    source=source,
+                    needs_review=needs_review,
+                    review_reason=review_reason,
+                )
+                updated += 1
+
+        vault.append_audit(
+            conn,
+            "rules_reapplied",
+            payload={"scanned": scanned, "updated": updated},
+        )
+
+    return {"scanned": scanned, "updated": updated}
 
 
 def categorize_and_learn(

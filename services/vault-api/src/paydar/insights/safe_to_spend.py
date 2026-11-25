@@ -32,6 +32,11 @@ _VARIANCE_BASE_PCT = 100
 _VARIANCE_MAX_PCT = 115
 _BUDGET_WARN_PCT = 80
 _BUDGET_EXCEEDED_PCT = 100
+_YEAR_MONTH_PARTS = 2
+_YEAR_DIGITS = 4
+_MONTH_DIGITS = 2
+_MAX_MONTH = 12
+_ROLLING_WINDOW_OFFSET_DAYS = 29
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,12 +421,39 @@ def _build_effective_lines(
     return lines
 
 
+def _resolve_period_bounds(
+    period: str | None,
+    min_tx_date: date,
+    max_tx_date: date,
+) -> tuple[date, date]:
+    """Resolve dashboard period string into inclusive [start, end] date bounds."""
+    if period is None or period == "30d":
+        return max_tx_date - timedelta(days=_ROLLING_WINDOW_OFFSET_DAYS), max_tx_date
+    if period == "all":
+        return min_tx_date, max_tx_date
+    parts = period.split("-")
+    if (
+        len(parts) == _YEAR_MONTH_PARTS
+        and len(parts[0]) == _YEAR_DIGITS
+        and len(parts[1]) == _MONTH_DIGITS
+    ):
+        year_str, month_str = parts
+        if year_str.isdigit() and month_str.isdigit():
+            year = int(year_str)
+            month = int(month_str)
+            if 1 <= month <= _MAX_MONTH:
+                last_day = calendar.monthrange(year, month)[1]
+                return date(year, month, 1), date(year, month, last_day)
+    return max_tx_date - timedelta(days=_ROLLING_WINDOW_OFFSET_DAYS), max_tx_date
+
+
 def compute_dashboard_insights(
     vault: Vault,
     *,
     today: date | None = None,
+    period: str | None = None,
 ) -> SafeToSpendReport:
-    """Compute Safe-to-Spend, liquid balances, upcoming bills, and latest-month cash flow."""
+    """Compute Safe-to-Spend, liquid balances, upcoming bills, and period cash flow."""
     with vault.read() as conn:
         repos = Repos(conn)
         accounts = repos.list_accounts(active_only=True)
@@ -473,17 +505,24 @@ def compute_dashboard_insights(
     )
 
     if transactions:
-        latest_tx_date = max(date.fromisoformat(t.tx_date) for t in transactions)
-        last_day = calendar.monthrange(latest_tx_date.year, latest_tx_date.month)[1]
-        month_start = date(latest_tx_date.year, latest_tx_date.month, 1)
-        month_end = date(latest_tx_date.year, latest_tx_date.month, last_day)
+        tx_dates = [date.fromisoformat(t.tx_date) for t in transactions]
+        min_tx_date = min(tx_dates)
+        max_tx_date = max(tx_dates)
+        period_start, period_end = _resolve_period_bounds(period, min_tx_date, max_tx_date)
         effective_lines = _build_effective_lines(
             transactions,
             accounts_by_id,
             group_by_category,
             recon_by_statement,
         )
-        cashflow = summarise(effective_lines, start=month_start, end=month_end)
+        cashflow = summarise(effective_lines, start=period_start, end=period_end)
+        if not cashflow.by_category and cashflow.untrusted_line_count > 0:
+            cashflow = summarise(
+                effective_lines,
+                start=period_start,
+                end=period_end,
+                include_untrusted=True,
+            )
         income_cents = cashflow.income_cents
         net_spend_cents = cashflow.net_spend_cents
         by_category = cashflow.by_category
