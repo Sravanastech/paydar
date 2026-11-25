@@ -30,39 +30,89 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("HEB", "contains", "groceries"),
     ("SAFEWAY", "contains", "groceries"),
     ("PUBLIX", "contains", "groceries"),
+    # P2P Payments (Zelle, Venmo, Cash App, PayPal)
+    ("ZELLE", "contains", "p2p_zelle"),
+    ("VENMO", "contains", "p2p_venmo"),
+    ("CASH APP", "contains", "p2p_cashapp_paypal"),
+    ("CASHAPP", "contains", "p2p_cashapp_paypal"),
+    ("PAYPAL", "contains", "p2p_cashapp_paypal"),
+    # AI Subscriptions
+    ("OPENAI", "contains", "sub_ai_tools"),
+    ("CHATGPT", "contains", "sub_ai_tools"),
+    ("ANTHROPIC", "contains", "sub_ai_tools"),
+    ("CLAUDE.AI", "contains", "sub_ai_tools"),
+    ("CURSOR", "contains", "sub_ai_tools"),
+    ("PERPLEXITY", "contains", "sub_ai_tools"),
+    ("MIDJOURNEY", "contains", "sub_ai_tools"),
+    ("GITHUB COPILOT", "contains", "sub_ai_tools"),
+    ("GEMINI", "contains", "sub_ai_tools"),
+    # Software & Cloud Subscriptions
+    ("ICLOUD", "contains", "sub_software_cloud"),
+    ("GOOGLE ONE", "contains", "sub_software_cloud"),
+    ("MICROSOFT 365", "contains", "sub_software_cloud"),
+    ("NOTION", "contains", "sub_software_cloud"),
+    ("ADOBE", "contains", "sub_software_cloud"),
+    ("DROPBOX", "contains", "sub_software_cloud"),
+    ("1PASSWORD", "contains", "sub_software_cloud"),
+    ("GITHUB", "contains", "sub_software_cloud"),
+    # Memberships & News
+    ("AMAZON PRIME", "contains", "sub_memberships"),
+    ("DASHPASS", "contains", "sub_memberships"),
+    ("UBER ONE", "contains", "sub_memberships"),
+    ("NYTIMES", "contains", "sub_news_media"),
+    ("SUBSTACK", "contains", "sub_news_media"),
     # Streaming & Entertainment
     ("NETFLIX", "contains", "ent_streaming"),
     ("SPOTIFY", "contains", "ent_streaming"),
     ("HULU", "contains", "ent_streaming"),
+    ("HBOMAX", "contains", "ent_streaming"),
     ("DISNEY PLUS", "contains", "ent_streaming"),
+    ("YOUTUBE PREMIUM", "contains", "ent_streaming"),
     ("AMC THEATRES", "contains", "ent_movies_events"),
     ("STEAM GAMES", "contains", "ent_games"),
-    # Travel
+    # Travel & Fuel
     ("UBER", "contains", "travel_rideshare_taxi"),
     ("LYFT", "contains", "travel_rideshare_taxi"),
     ("SHELL", "contains", "travel_fuel"),
     ("CHEVRON", "contains", "travel_fuel"),
     ("EXXON", "contains", "travel_fuel"),
+    ("BP#", "contains", "travel_fuel"),
+    ("AMOCO", "contains", "travel_fuel"),
     ("DELTA AIR", "contains", "travel_flights_lodging"),
+    ("INDIGO", "contains", "travel_flights_lodging"),
     ("MARRIOTT", "contains", "travel_flights_lodging"),
     ("PARKING", "contains", "travel_parking_transit"),
-    # Utilities
-    ("COMCAST", "contains", "utilities_bills"),
-    ("VERIZON", "contains", "utilities_bills"),
-    ("AT&T", "contains", "utilities_bills"),
+    # Utilities, Internet & Phone
+    ("COMCAST", "contains", "internet_phone"),
+    ("XFINITY", "contains", "internet_phone"),
+    ("VERIZON", "contains", "internet_phone"),
+    ("AT&T", "contains", "internet_phone"),
+    ("T-MOBILE", "contains", "internet_phone"),
     ("PG&E", "contains", "utilities_bills"),
     ("ELECTRIC", "contains", "utilities_bills"),
     ("UTIL", "contains", "utilities_bills"),
-    # Dining
-    ("STARBUCKS", "contains", "restaurants_dining"),
+    # Home Improvement, Pets, Fitness, ATM
+    ("HOME DEPOT", "contains", "home_improvement"),
+    ("LOWES", "contains", "home_improvement"),
+    ("CHEWY", "contains", "pets"),
+    ("PETCO", "contains", "pets"),
+    ("PETSMART", "contains", "pets"),
+    ("PLANET FITNESS", "contains", "fitness_wellness"),
+    ("EQUINOX", "contains", "fitness_wellness"),
+    ("ATM WITHDRAWAL", "contains", "cash_atm"),
+    # Dining & Coffee
+    ("STARBUCKS", "contains", "coffee_bars"),
+    ("DUNKIN", "contains", "coffee_bars"),
     ("CHIPOTLE", "contains", "restaurants_dining"),
     ("DOORDASH", "contains", "restaurants_dining"),
+    ("PIZZERIA", "contains", "restaurants_dining"),
     ("RESTAURANT", "contains", "restaurants_dining"),
-    ("CAFE", "contains", "restaurants_dining"),
+    ("CAFE", "contains", "coffee_bars"),
     # Shopping
     ("AMAZON", "contains", "shopping_lifestyle"),
     ("TARGET", "contains", "shopping_lifestyle"),
     ("WALMART", "contains", "shopping_lifestyle"),
+    ("WAL-MART", "contains", "shopping_lifestyle"),
     # Healthcare & Insurance
     ("CVS", "contains", "healthcare"),
     ("WALGREENS", "contains", "healthcare"),
@@ -113,6 +163,10 @@ def categorize_description(
         if _matches(pattern, match_type, merchant_upper) or _matches(
             pattern, match_type, raw_upper
         ):
+            # P2P payments (Zelle, Venmo, Cash App, PayPal) are flagged for 1-click review
+            # so you can confirm or re-tag the real purpose (e.g., split dinner, rent, contractor).
+            if category_id in {"p2p_zelle", "p2p_venmo", "p2p_cashapp_paypal"}:
+                return category_id, "system_rule", True, "low_confidence"
             return category_id, "system_rule", False, None
 
     return "uncategorized", "uncategorized", True, "uncategorized"

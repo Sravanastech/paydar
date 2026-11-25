@@ -306,6 +306,7 @@ class Vault:
             integrity_row = conn.execute("PRAGMA integrity_check;").fetchone()
             integrity_ok = integrity_row is not None and str(integrity_row[0]).lower() == "ok"
             migrations_applied = _apply_migrations(conn, self._clock)
+            _seed_categories(conn)
 
             self._conn = conn
             self._keys.set(dek, vault_id=vault_id)

@@ -25,24 +25,55 @@ class SeedSubscriptionType(NamedTuple):
 
 
 SEED_CATEGORIES: tuple[SeedCategory, ...] = (
-    # Parentless leaves (17)
+    # Parentless leaves
     SeedCategory("uncategorized", "Uncategorized", None, False, "unassigned", 0),
     SeedCategory("income_paycheck", "Paycheck & Salary", None, False, "income", 10),
     SeedCategory("rewards_cashback", "Rewards & Cashback", None, False, "income", 20),
+    SeedCategory("p2p_reimbursement", "Reimbursements & Splits", None, False, "income", 25),
     SeedCategory("housing_rent", "Housing & Rent", None, False, "needs", 30),
+    SeedCategory("home_improvement", "Home Improvement & Services", None, False, "needs", 35),
     SeedCategory("groceries", "Groceries", None, False, "needs", 40),
     SeedCategory("utilities_bills", "Utilities & Bills", None, False, "needs", 50),
-    SeedCategory("healthcare", "Healthcare", None, False, "needs", 60),
+    SeedCategory("internet_phone", "Internet & Mobile Phone", None, False, "needs", 55),
+    SeedCategory("healthcare", "Healthcare & Pharmacy", None, False, "needs", 60),
     SeedCategory("insurance", "Insurance", None, False, "needs", 70),
     SeedCategory("taxes", "Taxes", None, False, "needs", 80),
     SeedCategory("education_childcare", "Education & Childcare", None, False, "needs", 90),
+    SeedCategory("pets", "Pets & Vet", None, False, "needs", 95),
+    SeedCategory("business_work", "Business & Work Expenses", None, False, "needs", 98),
     SeedCategory("restaurants_dining", "Restaurants & Dining", None, False, "wants", 100),
+    SeedCategory("coffee_bars", "Coffee, Cafes & Bars", None, False, "wants", 105),
     SeedCategory("shopping_lifestyle", "Shopping & Lifestyle", None, False, "wants", 110),
+    SeedCategory("clothing_apparel", "Clothing & Apparel", None, False, "wants", 112),
+    SeedCategory("electronics_tech", "Electronics & Hardware", None, False, "wants", 115),
+    SeedCategory("fitness_wellness", "Fitness & Gym", None, False, "wants", 118),
     SeedCategory("personal_care", "Personal Care", None, False, "wants", 120),
     SeedCategory("gifts_donations", "Gifts & Donations", None, False, "wants", 130),
+    SeedCategory("cash_atm", "Cash & ATM", None, False, "wants", 135),
     SeedCategory("fees_interest", "Fees & Interest", None, False, "debt", 140),
     SeedCategory("loans_debt_payment", "Loans & Debt Payment", None, False, "debt", 150),
     SeedCategory("internal_transfer", "Internal Transfer", None, False, "transfer", 160),
+    # Container: P2P Payments (Zelle, Venmo, Cash App, PayPal)
+    SeedCategory("p2p_transfers", "P2P Payments", None, True, None, 170),
+    SeedCategory("p2p_zelle", "Zelle", "p2p_transfers", False, "wants", 171),
+    SeedCategory("p2p_venmo", "Venmo", "p2p_transfers", False, "wants", 172),
+    SeedCategory("p2p_cashapp_paypal", "Cash App & PayPal", "p2p_transfers", False, "wants", 173),
+    # Container: Subscriptions & Tech (AI Tools, Cloud/SaaS, Memberships, News)
+    SeedCategory("subscriptions_tech", "Subscriptions & Tech", None, True, None, 180),
+    SeedCategory("sub_ai_tools", "AI Subscriptions", "subscriptions_tech", False, "wants", 181),
+    SeedCategory(
+        "sub_software_cloud", "Software & Cloud", "subscriptions_tech", False, "wants", 182
+    ),
+    SeedCategory(
+        "sub_memberships", "Memberships & Delivery", "subscriptions_tech", False, "wants", 183
+    ),
+    SeedCategory("sub_news_media", "News & Media", "subscriptions_tech", False, "wants", 184),
+    # Container: Auto & Vehicle
+    SeedCategory("auto_vehicle", "Auto & Vehicle", None, True, None, 190),
+    SeedCategory("auto_loan_payment", "Auto Loan & Lease", "auto_vehicle", False, "debt", 191),
+    SeedCategory(
+        "auto_maintenance", "Auto Maintenance & Repairs", "auto_vehicle", False, "needs", 192
+    ),
     # Container: Investments (2 leaves)
     SeedCategory("investments", "Investments", None, True, None, 200),
     SeedCategory(
@@ -69,6 +100,7 @@ CATEGORY_GROUP_BY_ID: dict[str, GroupKey] = {
 }
 
 SEED_SUBSCRIPTION_TYPES: tuple[SeedSubscriptionType, ...] = (
+    SeedSubscriptionType("ai_tools", "AI Subscriptions", 5),
     SeedSubscriptionType("streaming_video", "Streaming Video", 10),
     SeedSubscriptionType("streaming_music", "Streaming Music", 20),
     SeedSubscriptionType("software_cloud", "Software & Cloud", 30),
