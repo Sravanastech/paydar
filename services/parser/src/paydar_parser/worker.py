@@ -82,8 +82,7 @@ def _parse_pdf_bytes(
     file_sha256: str,
     password: str | None,
 ) -> ParseResult | ParseError:
-    if pdf_is_encrypted(data) and password is None:
-        return ParseError(job_id=job_id, error_code="needs_password")
+    encrypted = pdf_is_encrypted(data)
     try:
         return parse_pdf(data, job_id=job_id, file_sha256=file_sha256, password=password)
     except PdfPasswordRequired:
@@ -93,6 +92,8 @@ def _parse_pdf_bytes(
     except PdfNoStatementError:
         return ParseError(job_id=job_id, error_code="no_parser")
     except (ValueError, KeyError):
+        if encrypted and password is None:
+            return ParseError(job_id=job_id, error_code="needs_password")
         return ParseError(job_id=job_id, error_code="parse_failed")
 
 

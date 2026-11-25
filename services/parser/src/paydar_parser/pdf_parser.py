@@ -57,7 +57,12 @@ _INSTITUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _CREDIT_CARD_RE = re.compile(
     r"\b(?:credit\s+card|previous\s+balance|new\s+balance|minimum\s+payment"
-    r"|statement\s+closing\s+date|card\s+ending|credit\s+limit|synthcard)\b",
+    r"|statement\s+closing\s+date|card\s+ending|credit\s+limit|ultimate\s+rewards|synthcard)\b",
+    re.IGNORECASE,
+)
+_LOAN_RE = re.compile(
+    r"\b(?:auto\s+loan|car\s+loan|vehicle\s+loan|installment\s+loan|principal\s+balance"
+    r"|unpaid\s+principal|loan\s+balance|loan\s+number|payment\s+detail)\b",
     re.IGNORECASE,
 )
 _SAVINGS_RE = re.compile(r"\bsavings\b", re.IGNORECASE)
@@ -74,13 +79,37 @@ _LAST4_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"(?:[X*•]{4}[-\s]?)+(\d{4})\b", re.IGNORECASE),
+    re.compile(r"\b(?:checking|savings)\s*(?:-|\.\.\.)\s*\d*?(\d{4})\b", re.IGNORECASE),
 )
 
-_DATE_PATTERN = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})"
+_MONTH_NAMES = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?"
+    r"|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
+}
+
+_DATE_PATTERN = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}/\d{{2,4}}|{_MONTH_NAMES}\s+\d{{1,2}},?\s+\d{{4}})"
 _PERIOD_RE = re.compile(
     rf"(?:statement\s+period|opening/closing\s+date|billing\s+period|period)"
     rf"\s*[:#-]?\s*({_DATE_PATTERN})\s*(?:-|\u2013|\u2014|to|through)\s*({_DATE_PATTERN})",
     re.IGNORECASE,
+)
+_BARE_PERIOD_RE = re.compile(
+    rf"^\s*({_DATE_PATTERN})\s*(?:-|\u2013|\u2014|to|through)\s*({_DATE_PATTERN})\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 _CLOSING_DATE_RE = re.compile(
     rf"(?:statement\s+)?closing\s+date\s*[:#-]?\s*({_DATE_PATTERN})",
@@ -99,23 +128,33 @@ _OPENING_BAL_RE = re.compile(
     re.IGNORECASE,
 )
 _CLOSING_BAL_RE = re.compile(
-    rf"\b(?:closing|ending|new)\s+balance\b\s*[:#-]?\s*({_AMOUNT_BODY})",
+    rf"\b(?:closing|ending|new|principal|unpaid\s+principal|current|loan)\s+balance\b\s*[:#-]?\s*({_AMOUNT_BODY})",
     re.IGNORECASE,
 )
 
-_ROW_DATE_PATTERN = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)"
+_ROW_DATE_PATTERN = (
+    rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?|{_MONTH_NAMES}\s+\d{{1,2}})"
+)
 _TX_ROW_TWO_AMOUNTS_RE = re.compile(
     rf"^\s*({_ROW_DATE_PATTERN})(?:\s+({_ROW_DATE_PATTERN}))?\s+(.+?)\s+"
     rf"({_AMOUNT_BODY})\s+({_AMOUNT_BODY})\s*$",
     re.IGNORECASE,
 )
 _TX_ROW_ONE_AMOUNT_RE = re.compile(
-    rf"^\s*({_ROW_DATE_PATTERN})(?:\s+({_ROW_DATE_PATTERN}))?\s+(.+?)\s+"
+    rf"^\s*({_ROW_DATE_PATTERN})(?:\s+({_ROW_DATE_PATTERN}))?\s+(.+?)(?:\s+|(?<=[A-Za-z]))"
     rf"({_AMOUNT_BODY})\s*$",
     re.IGNORECASE,
 )
 _TRAILING_AMOUNT_RE = re.compile(rf"({_AMOUNT_BODY})\s*$", re.IGNORECASE)
-_LEADING_DATE_RE = re.compile(rf"^\s*{_ROW_DATE_PATTERN}\b")
+_LEADING_DATE_RE = re.compile(rf"^\s*{_ROW_DATE_PATTERN}\b", re.IGNORECASE)
+_BALANCE_LINE_RE = re.compile(
+    rf"^\s*(?:{_ROW_DATE_PATTERN}\s+)?(opening|beginning|previous|closing|ending|new)\s+balance\b.*?({_AMOUNT_BODY})\s*$",
+    re.IGNORECASE,
+)
+_ACCOUNT_SECTION_RE = re.compile(
+    r"^.*?\b(checking|savings?)\s*-\s*\d*?(\d{4})\s*$",
+    re.IGNORECASE,
+)
 
 _SECTION_HEADERS: tuple[tuple[_SectionKind, re.Pattern[str]], ...] = (
     (
@@ -218,6 +257,8 @@ def _detect_institution(header_text: str) -> str:
 def _detect_account_type(header_text: str) -> AccountType:
     if _CREDIT_CARD_RE.search(header_text):
         return "credit_card"
+    if _LOAN_RE.search(header_text):
+        return "loan"
     if _SAVINGS_RE.search(header_text) and not _CHECKING_RE.search(header_text):
         return "savings"
     return "checking"
@@ -232,15 +273,23 @@ def _extract_last4(header_text: str) -> str | None:
 
 
 def _parse_full_date(raw: str) -> date:
-    cleaned = raw.strip()
-    if "-" in cleaned:
+    cleaned = raw.strip().replace(",", "")
+    if "-" in cleaned and cleaned[0].isdigit():
         year_s, month_s, day_s = cleaned.split("-")
         return date(int(year_s), int(month_s), int(day_s))
-    parts = cleaned.split("/")
-    month = int(parts[0])
-    day = int(parts[1])
-    year = int(parts[2])
-    if len(parts[2]) == _TWO_DIGIT_YEAR_LEN:
+    if "/" in cleaned:
+        parts = cleaned.split("/")
+        month = int(parts[0])
+        day = int(parts[1])
+        year = int(parts[2])
+        if len(parts[2]) == _TWO_DIGIT_YEAR_LEN:
+            year += _TWO_DIGIT_YEAR_BASE
+        return date(year, month, day)
+    tokens = cleaned.split()
+    month = _MONTH_MAP[tokens[0][:3].lower()]
+    day = int(tokens[1])
+    year = int(tokens[2])
+    if len(tokens[2]) == _TWO_DIGIT_YEAR_LEN:
         year += _TWO_DIGIT_YEAR_BASE
     return date(year, month, day)
 
@@ -249,6 +298,9 @@ def _extract_period(full_text: str) -> tuple[date | None, date | None]:
     match = _PERIOD_RE.search(full_text)
     if match is not None:
         return _parse_full_date(match.group(1)), _parse_full_date(match.group(2))
+    bare_match = _BARE_PERIOD_RE.search(full_text)
+    if bare_match is not None:
+        return _parse_full_date(bare_match.group(1)), _parse_full_date(bare_match.group(2))
     closing_match = _CLOSING_DATE_RE.search(full_text)
     if closing_match is not None:
         return None, _parse_full_date(closing_match.group(1))
@@ -261,13 +313,20 @@ def _parse_pdf_date(
     period_start: date | None,
     period_end: date | None,
 ) -> date:
-    cleaned = raw.strip()
-    if "-" in cleaned or cleaned.count("/") == 2:  # noqa: PLR2004
+    cleaned = raw.strip().replace(",", "")
+    if ("-" in cleaned and cleaned[0].isdigit()) or cleaned.count("/") == 2:  # noqa: PLR2004
         return _parse_full_date(cleaned)
 
-    month_s, day_s = cleaned.split("/")
-    month = int(month_s)
-    day = int(day_s)
+    if "/" in cleaned:
+        month_s, day_s = cleaned.split("/")
+        month = int(month_s)
+        day = int(day_s)
+    else:
+        tokens = cleaned.split()
+        month = _MONTH_MAP[tokens[0][:3].lower()]
+        day = int(tokens[1])
+        if len(tokens) == 3:  # noqa: PLR2004
+            return date(int(tokens[2]), month, day)
 
     if period_start is not None and period_end is not None:
         if period_start.year != period_end.year:
@@ -420,13 +479,25 @@ def _extract_rows(
                 current_draft = None
                 continue
 
-            if _NON_CONTINUATION_RE.match(line):
+            if _NON_CONTINUATION_RE.match(line) or _BALANCE_LINE_RE.match(line):
                 current_draft = None
                 continue
 
             matched = _match_tx_line(line)
             if matched is not None:
                 first_date_s, second_date_s, desc, amt_raw = matched
+                if desc.lower().startswith(
+                    (
+                        "opening balance",
+                        "closing balance",
+                        "beginning balance",
+                        "ending balance",
+                        "interest rate change",
+                        "rate change",
+                    )
+                ):
+                    current_draft = None
+                    continue
                 if second_date_s is not None:
                     tx_date: date | None = _parse_pdf_date(
                         first_date_s, period_start=period_start, period_end=period_end
@@ -490,6 +561,112 @@ def _extract_header_lines(all_lines: list[str]) -> list[str]:
     return header_lines
 
 
+def _split_multi_account_sections(
+    pages_lines: list[tuple[int, list[str]]],
+) -> list[tuple[AccountType, str, list[tuple[int, list[str]]]]]:
+    """Split multi-account bank PDFs (e.g., Capital One 360 Checking + Savings) by account header."""
+    sections: list[tuple[AccountType, str, list[tuple[int, list[str]]]]] = []
+    cur_type: AccountType | None = None
+    cur_last4: str | None = None
+    cur_pages: list[tuple[int, list[str]]] = []
+
+    for page_num, lines in pages_lines:
+        buf: list[str] = []
+        for line in lines:
+            sec_match = _ACCOUNT_SECTION_RE.match(line)
+            if sec_match is not None:
+                acct_word = sec_match.group(1).lower()
+                new_type: AccountType = "savings" if acct_word.startswith("saving") else "checking"
+                new_last4 = sec_match.group(2)
+                if cur_type is not None and (new_type != cur_type or new_last4 != cur_last4):
+                    if buf:
+                        cur_pages.append((page_num, buf))
+                        buf = []
+                    sections.append((cur_type, cur_last4 or "", cur_pages))
+                    cur_pages = []
+                elif cur_type is None:
+                    buf = []
+                cur_type = new_type
+                cur_last4 = new_last4
+            buf.append(line)
+        if cur_type is not None and buf:
+            cur_pages.append((page_num, buf))
+
+    if cur_type is not None and cur_pages:
+        sections.append((cur_type, cur_last4 or "", cur_pages))
+    return sections
+
+
+def _build_statement_from_pages(  # noqa: PLR0913
+    pages_lines: list[tuple[int, list[str]]],
+    *,
+    institution_key: str,
+    account_type: AccountType,
+    last4: str | None,
+    period_start: date | None,
+    period_end: date | None,
+) -> ParsedStatement | None:
+    sec_lines = [line for _, lines in pages_lines for line in lines]
+    sec_text = "\n".join(sec_lines)
+
+    opening_match = _OPENING_BAL_RE.search(sec_text)
+    opening_balance_cents = (
+        _normalize_balance_amount(opening_match.group(1), account_type=account_type)
+        if opening_match is not None
+        else None
+    )
+
+    closing_match = _CLOSING_BAL_RE.search(sec_text)
+    closing_balance_cents = (
+        _normalize_balance_amount(closing_match.group(1), account_type=account_type)
+        if closing_match is not None
+        else None
+    )
+
+    rows = _extract_rows(
+        pages_lines,
+        account_type=account_type,
+        period_start=period_start,
+        period_end=period_end,
+    )
+
+    if not rows and opening_balance_cents is None and closing_balance_cents is None:
+        return None
+
+    stmt_start = period_start
+    stmt_end = period_end
+    if stmt_start is None:
+        if rows:
+            stmt_start = min(r.post_date for r in rows)
+        elif stmt_end is not None:
+            stmt_start = stmt_end
+        else:
+            return None
+
+    if stmt_end is None:
+        stmt_end = max(r.post_date for r in rows) if rows else stmt_start
+
+    balance_source: BalanceSource = (
+        "statement"
+        if opening_balance_cents is not None or closing_balance_cents is not None
+        else "none"
+    )
+
+    return ParsedStatement(
+        account_hint=AccountHint(
+            institution_key=institution_key,
+            account_type=account_type,
+            last4=last4,
+        ),
+        period_start=stmt_start,
+        period_end=stmt_end,
+        opening_balance_cents=opening_balance_cents,
+        closing_balance_cents=closing_balance_cents,
+        balance_source=balance_source,
+        rows=rows,
+    )
+
+
 def parse_pdf(
     data: bytes,
     *,
@@ -508,72 +685,47 @@ def parse_pdf(
     header_text = "\n".join(_extract_header_lines(all_lines))
 
     institution_key = _detect_institution(header_text)
-    account_type = _detect_account_type(header_text)
-    last4 = _extract_last4(header_text)
-
+    if institution_key == "pdf_generic":
+        page1_text = "\n".join(pages_lines[0][1]) if pages_lines else ""
+        institution_key = _detect_institution(page1_text)
     period_start, period_end = _extract_period(full_text)
 
-    opening_match = _OPENING_BAL_RE.search(full_text)
-    opening_balance_cents = (
-        _normalize_balance_amount(opening_match.group(1), account_type=account_type)
-        if opening_match is not None
-        else None
-    )
-
-    closing_match = _CLOSING_BAL_RE.search(full_text)
-    closing_balance_cents = (
-        _normalize_balance_amount(closing_match.group(1), account_type=account_type)
-        if closing_match is not None
-        else None
-    )
-
-    rows = _extract_rows(
-        pages_lines,
-        account_type=account_type,
-        period_start=period_start,
-        period_end=period_end,
-    )
-
-    if not rows and opening_balance_cents is None and closing_balance_cents is None:
-        msg = "No statement transactions or balances found in PDF"
-        raise PdfNoStatementError(msg)
-
-    if period_start is None:
-        if rows:
-            period_start = min(r.post_date for r in rows)
-        elif period_end is not None:
-            period_start = period_end
-        else:
-            msg = "PDF statement missing period dates and transactions"
-            raise PdfNoStatementError(msg)
-
-    if period_end is None:
-        period_end = max(r.post_date for r in rows) if rows else period_start
-
-    balance_source: BalanceSource = (
-        "statement"
-        if opening_balance_cents is not None or closing_balance_cents is not None
-        else "none"
-    )
-
-    statement = ParsedStatement(
-        account_hint=AccountHint(
+    multi_sections = _split_multi_account_sections(pages_lines)
+    statements: list[ParsedStatement] = []
+    if multi_sections:
+        for sec_type, sec_last4, sec_pages in multi_sections:
+            built = _build_statement_from_pages(
+                sec_pages,
+                institution_key=institution_key,
+                account_type=sec_type,
+                last4=sec_last4 or None,
+                period_start=period_start,
+                period_end=period_end,
+            )
+            if built is not None:
+                statements.append(built)
+    else:
+        account_type = _detect_account_type(header_text)
+        last4 = _extract_last4(header_text)
+        built = _build_statement_from_pages(
+            pages_lines,
             institution_key=institution_key,
             account_type=account_type,
             last4=last4,
-        ),
-        period_start=period_start,
-        period_end=period_end,
-        opening_balance_cents=opening_balance_cents,
-        closing_balance_cents=closing_balance_cents,
-        balance_source=balance_source,
-        rows=rows,
-    )
+            period_start=period_start,
+            period_end=period_end,
+        )
+        if built is not None:
+            statements.append(built)
+
+    if not statements:
+        msg = "No statement transactions or balances found in PDF"
+        raise PdfNoStatementError(msg)
 
     return ParseResult(
         job_id=job_id,
         file_sha256=file_sha256,
         parser_id="pdf_v1",
         file_format="pdf",
-        statements=[statement],
+        statements=statements,
     )
