@@ -15,6 +15,8 @@ dev = [
   "pip-audit>=2.7",
   "httpx>=0.28.1",
   "types-pyyaml>=6.0.12.20261122",
+  "reportlab>=5.1.1",
+  "pypdf>=7.1.1",
 ]
 
 [tool.uv]
@@ -61,7 +63,7 @@ root_packages = ["paydar", "paydar_parser", "paydar_contracts"]
 name = "ledger is pure"
 type = "forbidden"
 source_modules = ["paydar.ledger"]
-forbidden_modules = ["paydar.crypto", "paydar.store", "paydar.ingest", "paydar.categorize", "paydar.insights", "paydar.api"]
+forbidden_modules = ["paydar.crypto", "paydar.store", "paydar.ingest", "paydar.categorize", "paydar.insights", "paydar.advisor", "paydar.api"]
 
 [[tool.importlinter.contracts]]
 name = "parser is isolated from vault"
@@ -72,4 +74,4 @@ forbidden_modules = ["paydar"]
 [[tool.importlinter.contracts]]
 name = "layers"
 type = "layers"
-layers = ["paydar.api", "paydar.insights : paydar.categorize : paydar.ingest", "paydar.store", "paydar.crypto"]
+layers = ["paydar.api", "paydar.insights : paydar.categorize : paydar.ingest : paydar.advisor", "paydar.store", "paydar.crypto"]

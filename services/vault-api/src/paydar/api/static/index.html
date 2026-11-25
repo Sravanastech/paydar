@@ -134,6 +134,9 @@
             Accounts &amp; Inbox
             <span id="nav-inbox-badge" class="nav-badge nav-badge-subtle" hidden>0</span>
           </button>
+          <button type="button" class="nav-tab" data-tab="advisor">
+            Advisor
+          </button>
         </nav>
 
         <div class="topbar-actions">
@@ -297,6 +300,10 @@
             </div>
 
             <div class="inbox-actions">
+              <label id="label-upload-statement" for="input-upload-statement" class="btn btn-ghost">
+                Upload PDF / CSV / OFX
+              </label>
+              <input id="input-upload-statement" type="file" accept=".pdf,.csv,.ofx,.qfx" hidden>
               <button id="btn-scan-retain" type="button" class="btn btn-primary">
                 Scan Inbox (Safe Retain Mode)
               </button>
@@ -390,6 +397,113 @@
                 </thead>
                 <tbody id="statements-table-body"></tbody>
               </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: FINANCIAL ADVISOR -->
+        <section id="tab-advisor" class="tab-panel" hidden aria-label="Financial Advisor">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Offline Financial Advisor</h1>
+              <p class="section-subtitle">Deterministic local health scoring, zero-PII research topics, and privacy-gated outbound previews.</p>
+            </div>
+            <span id="advisor-as-of" class="mono-subtle">As of &mdash;</span>
+          </div>
+
+          <!-- Advisor KPI Strip -->
+          <div class="kpi-strip">
+            <div class="card kpi-card">
+              <div class="kpi-label-row">
+                <span class="kpi-label">Financial Health Score</span>
+                <span id="advisor-health-pill" class="pill pill-muted">&mdash;</span>
+              </div>
+              <span id="advisor-health-score" class="kpi-value mono-num">&mdash;</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">Emergency Runway</span>
+              <span id="advisor-runway" class="kpi-value mono-num">&mdash;</span>
+              <span id="advisor-liquid" class="mono-subtle money">Liquid: &mdash;</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">Fees &amp; Interest Drag</span>
+              <span id="advisor-fees" class="kpi-value money">&mdash;</span>
+              <span id="advisor-income-sub" class="mono-subtle money">Income: &mdash;</span>
+            </div>
+          </div>
+
+          <!-- 50 / 30 / 20 Breakdown -->
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">50 / 30 / 20 Allocation &amp; Debt</h2>
+              <span class="pill pill-local">100% Offline Exact Cents</span>
+            </div>
+            <div id="advisor-allocation" class="category-chart"></div>
+          </div>
+
+          <!-- Recommendations & Tier-1 Research Topics -->
+          <div class="cockpit-grid">
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Grounded Recommendations</h2>
+                <span id="advisor-recs-count" class="mono-subtle">0 items</span>
+              </div>
+              <div id="advisor-recommendations-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Tier-1 Zero-PII Research Topics</h2>
+                <span class="pill pill-muted">Public Queries Only</span>
+              </div>
+              <div id="advisor-topics-list" class="stack-sm"></div>
+            </div>
+          </div>
+
+          <!-- Tier-2 Privacy Firewall Preview-Before-Send -->
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">Tier-2 Privacy Firewall &mdash; Preview Before Send</h2>
+              <span class="pill pill-local">ADR-01 Zero-Trust Gate</span>
+            </div>
+
+            <form id="form-advisor-preview" class="stack-sm" novalidate>
+              <div class="field">
+                <label for="advisor-question">Advisory Question (no PII, account numbers, or names)</label>
+                <input id="advisor-question" name="question" type="text" maxlength="400" placeholder="e.g., How should I prioritize emergency savings vs discretionary spending?">
+              </div>
+              <div class="field-row" style="grid-template-columns: 1fr 220px;">
+                <div class="field">
+                  <label for="advisor-blocklist">Personal Blocklist Terms (optional, comma-separated)</label>
+                  <input id="advisor-blocklist" name="blocklist" type="text" placeholder="e.g., Acme Corp, Jane Doe, 123 Main St">
+                </div>
+                <div class="field">
+                  <label for="advisor-coarsen-mode">Coarsening Bucket</label>
+                  <select id="advisor-coarsen-mode" name="mode">
+                    <option value="bucket_100_usd">Nearest $100 USD</option>
+                    <option value="bucket_25_usd">Nearest $25 USD</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inbox-actions" style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <button id="btn-advisor-preview" type="submit" class="btn btn-primary">
+                  Preview Anonymized Payload
+                </button>
+                <button id="btn-advisor-approve" type="button" class="btn btn-ghost" disabled>
+                  Approve Outbound Payload
+                </button>
+              </div>
+            </form>
+
+            <div id="advisor-preview-result" class="stack-sm" style="margin-top: 16px;" hidden>
+              <div class="panel-header" style="margin-bottom: 0;">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <span id="advisor-leak-badge" class="pill pill-muted">&mdash;</span>
+                  <code id="advisor-payload-sha" class="mono-subtle"></code>
+                </div>
+              </div>
+              <div id="advisor-violations-list" class="stack-sm" hidden></div>
+              <pre id="advisor-payload-json" style="margin: 0; padding: 14px; border-radius: 10px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; overflow-x: auto; white-space: pre-wrap;"></pre>
             </div>
           </div>
         </section>

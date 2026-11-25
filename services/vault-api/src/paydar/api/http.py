@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import os
+import secrets
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -12,6 +16,8 @@ from paydar_contracts.folder import PaydarPaths
 from paydar_contracts.parse import AccountType, InboxMode
 from pydantic import BaseModel, ConfigDict, Field
 
+from paydar.advisor.engine import compute_financial_health
+from paydar.advisor.privacy import CoarsenMode, build_outbound_payload
 from paydar.categorize.rules import apply_correction_and_learn
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
@@ -24,6 +30,8 @@ from paydar.store.vault import Vault
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[4] / "parser" / "profiles"
 _LIABILITY_TYPES = frozenset({"credit_card", "loan", "mortgage"})
+_ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".csv", ".ofx", ".qfx"})
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _CSP_HEADER = "default-src 'self'; style-src 'self' 'unsafe-inline'"
 
 
@@ -50,6 +58,21 @@ class CreateAccountBody(_StrictBody):
 class InboxScanBody(_StrictBody):
     mode: InboxMode = "retain"
     auto_create_accounts: bool = True
+
+
+class UploadStatementBody(_StrictBody):
+    filename: str = Field(min_length=1, max_length=255)
+    content_b64: str = Field(min_length=1)
+
+
+class AdvisorPreviewBody(_StrictBody):
+    question: str = Field(default="", max_length=400)
+    mode: CoarsenMode = "bucket_100_usd"
+    blocklist_terms: list[str] = Field(default_factory=list)
+
+
+class AdvisorApproveBody(_StrictBody):
+    payload_sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
 
 
 class _AppState:
@@ -79,6 +102,54 @@ def _count_inbox_files(inbox: Path) -> int:
         for p in inbox.rglob("*")
         if p.is_file() and not any(part.startswith(".") for part in p.relative_to(inbox).parts)
     )
+
+
+def _validate_upload_filename(filename: str) -> str:
+    name = filename.strip()
+    if (
+        not name
+        or "/" in name
+        or "\\" in name
+        or ".." in name
+        or name.startswith(".")
+        or Path(name).name != name
+    ):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if Path(name).suffix.lower() not in _ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file extension; allowed: .pdf, .csv, .ofx, .qfx",
+        )
+    return name
+
+
+def _write_inbox_atomic(inbox: Path, filename: str, raw: bytes) -> str:
+    inbox.mkdir(parents=True, exist_ok=True)
+    stem = Path(filename).stem
+    suffix = Path(filename).suffix
+    tmp_path = inbox / f".{stem}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o600)
+
+        counter = 0
+        while True:
+            candidate_name = filename if counter == 0 else f"{stem}_{counter}{suffix}"
+            target = inbox / candidate_name
+            try:
+                os.link(tmp_path, target)
+            except FileExistsError:
+                counter += 1
+                continue
+            tmp_path.unlink(missing_ok=True)
+            return candidate_name
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def create_app(  # noqa: PLR0915
@@ -335,5 +406,114 @@ def create_app(  # noqa: PLR0915
             "rows_inserted": sum(o.rows_inserted for o in outcomes),
             "outcomes": [o.model_dump() for o in outcomes],
         }
+
+    @app.post("/api/inbox/upload")
+    def post_inbox_upload(body: UploadStatementBody) -> dict[str, Any]:
+        state.require_unlocked()
+        safe_base = _validate_upload_filename(body.filename)
+        try:
+            raw = base64.b64decode(body.content_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid base64 content") from exc
+        if len(raw) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds 25 MB limit")
+        if not raw:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+        saved_name = _write_inbox_atomic(paths.inbox, safe_base, raw)
+        return {
+            "saved_name": saved_name,
+            "size_bytes": len(raw),
+            "inbox_count": _count_inbox_files(paths.inbox),
+        }
+
+    @app.get("/api/advisor/health")
+    def get_advisor_health() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            report = compute_financial_health(vault)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {
+            "as_of": report.as_of,
+            "health_score": report.health_score,
+            "income_cents": report.income_cents,
+            "needs_cents": report.needs_cents,
+            "wants_cents": report.wants_cents,
+            "savings_cents": report.savings_cents,
+            "debt_cents": report.debt_cents,
+            "fees_interest_cents": report.fees_interest_cents,
+            "needs_pct": report.needs_pct,
+            "wants_pct": report.wants_pct,
+            "savings_pct": report.savings_pct,
+            "debt_pct": report.debt_pct,
+            "liquid_balance_cents": report.liquid_balance_cents,
+            "emergency_runway_months": report.emergency_runway_months,
+            "recommendations": [
+                {
+                    "code": rec.code,
+                    "severity": rec.severity,
+                    "title": rec.title,
+                    "detail": rec.detail,
+                    "impact_cents": rec.impact_cents,
+                }
+                for rec in report.recommendations
+            ],
+            "tier1_research_topics": [
+                {
+                    "topic_id": topic.topic_id,
+                    "title": topic.title,
+                    "anonymous_query": topic.anonymous_query,
+                    "why_relevant": topic.why_relevant,
+                }
+                for topic in report.tier1_research_topics
+            ],
+        }
+
+    @app.post("/api/advisor/preview")
+    def post_advisor_preview(body: AdvisorPreviewBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            payload, check = build_outbound_payload(
+                vault,
+                question=body.question,
+                mode=body.mode,
+                blocklist_terms=body.blocklist_terms,
+            )
+            event_type = "outbound_preview" if check.passed else "outbound_blocked"
+            with vault.write() as conn:
+                vault.append_audit(
+                    conn,
+                    event_type,
+                    payload={
+                        "payload_sha256": check.payload_sha256,
+                        "passed": check.passed,
+                        "violation_count": len(check.violations),
+                    },
+                )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {
+            "passed": check.passed,
+            "payload_sha256": check.payload_sha256,
+            "violations": [{"rule": v.rule, "detail": v.detail} for v in check.violations],
+            "payload": payload.model_dump(),
+        }
+
+    @app.post("/api/advisor/approve")
+    def post_advisor_approve(body: AdvisorApproveBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.write() as conn:
+                vault.append_audit(
+                    conn,
+                    "outbound_approved",
+                    payload={"payload_sha256": body.payload_sha256},
+                )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {"approved": True, "payload_sha256": body.payload_sha256}
 
     return app

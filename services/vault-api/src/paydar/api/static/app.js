@@ -5,12 +5,15 @@
     status: null,
     dashboard: null,
     review: null,
+    advisorHealth: null,
+    advisorPreview: null,
     categoryMap: new Map(),
     activeTab: "cockpit",
     selectedReviewIndex: 0,
     privacyBlur: false,
     unlockMeta: null,
     scanning: false,
+    uploading: false,
   };
 
   const els = {
@@ -47,6 +50,7 @@
     tabCockpit: document.getElementById("tab-cockpit"),
     tabReview: document.getElementById("tab-review"),
     tabAccounts: document.getElementById("tab-accounts"),
+    tabAdvisor: document.getElementById("tab-advisor"),
 
     heroProvisionalBadge: document.getElementById("hero-provisional-badge"),
     heroAsOf: document.getElementById("hero-as-of"),
@@ -71,6 +75,8 @@
     inboxHomePath: document.getElementById("inbox-home-path"),
     inboxPendingCount: document.getElementById("inbox-pending-count"),
     inboxAttentionCount: document.getElementById("inbox-attention-count"),
+    inputUploadStatement: document.getElementById("input-upload-statement"),
+    labelUploadStatement: document.getElementById("label-upload-statement"),
     btnScanRetain: document.getElementById("btn-scan-retain"),
     btnScanAbsorb: document.getElementById("btn-scan-absorb"),
     scanResultsBox: document.getElementById("scan-results-box"),
@@ -89,6 +95,29 @@
     statementsPanel: document.getElementById("statements-panel"),
     statementsCount: document.getElementById("statements-count"),
     statementsTableBody: document.getElementById("statements-table-body"),
+
+    advisorAsOf: document.getElementById("advisor-as-of"),
+    advisorHealthPill: document.getElementById("advisor-health-pill"),
+    advisorHealthScore: document.getElementById("advisor-health-score"),
+    advisorRunway: document.getElementById("advisor-runway"),
+    advisorLiquid: document.getElementById("advisor-liquid"),
+    advisorFees: document.getElementById("advisor-fees"),
+    advisorIncomeSub: document.getElementById("advisor-income-sub"),
+    advisorAllocation: document.getElementById("advisor-allocation"),
+    advisorRecsCount: document.getElementById("advisor-recs-count"),
+    advisorRecsList: document.getElementById("advisor-recommendations-list"),
+    advisorTopicsList: document.getElementById("advisor-topics-list"),
+    formAdvisorPreview: document.getElementById("form-advisor-preview"),
+    advisorQuestion: document.getElementById("advisor-question"),
+    advisorBlocklist: document.getElementById("advisor-blocklist"),
+    advisorCoarsenMode: document.getElementById("advisor-coarsen-mode"),
+    btnAdvisorPreview: document.getElementById("btn-advisor-preview"),
+    btnAdvisorApprove: document.getElementById("btn-advisor-approve"),
+    advisorPreviewResult: document.getElementById("advisor-preview-result"),
+    advisorLeakBadge: document.getElementById("advisor-leak-badge"),
+    advisorPayloadSha: document.getElementById("advisor-payload-sha"),
+    advisorViolationsList: document.getElementById("advisor-violations-list"),
+    advisorPayloadJson: document.getElementById("advisor-payload-json"),
 
     toastContainer: document.getElementById("toast-container"),
   };
@@ -241,6 +270,7 @@
     els.tabCockpit.hidden = tabName !== "cockpit";
     els.tabReview.hidden = tabName !== "review";
     els.tabAccounts.hidden = tabName !== "accounts";
+    els.tabAdvisor.hidden = tabName !== "advisor";
 
     for (const btn of els.navTabs) {
       const active = btn.dataset.tab === tabName;
@@ -254,6 +284,8 @@
 
     if (tabName === "review") {
       renderReviewQueue();
+    } else if (tabName === "advisor") {
+      renderAdvisor();
     }
   }
 
@@ -269,15 +301,17 @@
   }
 
   async function loadUnlockedData() {
-    const [status, dashboard, review] = await Promise.all([
+    const [status, dashboard, review, advisorHealth] = await Promise.all([
       apiFetch("/api/status"),
       apiFetch("/api/dashboard"),
       apiFetch("/api/review"),
+      apiFetch("/api/advisor/health").catch(() => null),
     ]);
 
     state.status = status;
     state.dashboard = dashboard;
     state.review = review;
+    state.advisorHealth = advisorHealth;
     state.categoryMap = new Map();
     if (review && Array.isArray(review.categories)) {
       for (const cat of review.categories) {
@@ -290,6 +324,7 @@
     renderCockpit();
     renderReviewQueue();
     renderAccountsAndStatements();
+    renderAdvisor();
   }
 
   function renderStatusMeta() {
@@ -762,6 +797,258 @@
   }
 
   /* --------------------------------------------------------------------------
+   * Render: Advisor Tab & Privacy Firewall
+   * ------------------------------------------------------------------------ */
+
+  function renderAdvisor() {
+    const h = state.advisorHealth;
+    if (!h) return;
+
+    els.advisorAsOf.textContent = formatTimestamp(h.as_of);
+
+    const score = Number(h.health_score ?? 0);
+    els.advisorHealthScore.textContent = `${score} / 100`;
+    if (score >= 80) {
+      els.advisorHealthPill.className = "pill pill-emerald";
+      els.advisorHealthPill.textContent = "Strong";
+    } else if (score >= 55) {
+      els.advisorHealthPill.className = "pill pill-amber";
+      els.advisorHealthPill.textContent = "Fair";
+    } else {
+      els.advisorHealthPill.className = "pill pill-rose";
+      els.advisorHealthPill.textContent = "Needs Attention";
+    }
+
+    const runway = Number(h.emergency_runway_months ?? 0);
+    els.advisorRunway.textContent = `${runway} ${runway === 1 ? "month" : "months"}`;
+    els.advisorLiquid.textContent = `Liquid: ${formatCents(h.liquid_balance_cents)}`;
+
+    els.advisorFees.textContent = formatCents(h.fees_interest_cents);
+    els.advisorFees.classList.toggle("text-rose", Number(h.fees_interest_cents) > 0);
+    els.advisorIncomeSub.textContent = `Income: ${formatCents(h.income_cents)}`;
+
+    // 50/30/20 Allocation + Debt
+    clearNode(els.advisorAllocation);
+    const rows = [
+      { label: "Needs (Target \u2264 50%)", pct: Number(h.needs_pct ?? 0), cents: h.needs_cents },
+      { label: "Wants (Target \u2264 30%)", pct: Number(h.wants_pct ?? 0), cents: h.wants_cents },
+      { label: "Savings (Target \u2265 20%)", pct: Number(h.savings_pct ?? 0), cents: h.savings_cents },
+      { label: "Debt Service", pct: Number(h.debt_pct ?? 0), cents: h.debt_cents },
+    ];
+    for (const item of rows) {
+      const row = createEl("div", "cat-row");
+      const top = createEl("div", "cat-row-top");
+      const nameWrap = createEl("div", "cat-name-wrap");
+      nameWrap.appendChild(createEl("span", "cat-name", item.label));
+      nameWrap.appendChild(createEl("span", "pill", `${item.pct}%`));
+      top.appendChild(nameWrap);
+      top.appendChild(createEl("span", "cat-amount money", formatCents(item.cents)));
+
+      const bar = document.createElement("progress");
+      bar.className = "cat-progress";
+      bar.max = 100;
+      bar.value = Math.max(0, Math.min(100, item.pct));
+      bar.setAttribute("aria-label", `${item.label} percentage`);
+
+      row.appendChild(top);
+      row.appendChild(bar);
+      els.advisorAllocation.appendChild(row);
+    }
+
+    // Grounded Recommendations
+    clearNode(els.advisorRecsList);
+    const recs = Array.isArray(h.recommendations) ? h.recommendations : [];
+    els.advisorRecsCount.textContent = `${recs.length} ${recs.length === 1 ? "item" : "items"}`;
+    if (recs.length === 0) {
+      els.advisorRecsList.appendChild(
+        createEl("p", "muted-copy", "All financial health benchmarks are on track.")
+      );
+    } else {
+      for (const rec of recs) {
+        const box = createEl("div", "card panel-card");
+        box.style.padding = "14px 16px";
+        const head = createEl("div", "panel-header");
+        head.style.marginBottom = "6px";
+        head.appendChild(createEl("span", "panel-title", rec.title));
+
+        const pillCls =
+          rec.severity === "action"
+            ? "pill pill-rose"
+            : rec.severity === "warn"
+              ? "pill pill-amber"
+              : "pill pill-muted";
+        head.appendChild(createEl("span", pillCls, String(rec.severity || "info").toUpperCase()));
+        box.appendChild(head);
+        box.appendChild(createEl("p", "muted-copy", rec.detail));
+        els.advisorRecsList.appendChild(box);
+      }
+    }
+
+    // Tier-1 Zero-PII Research Topics
+    clearNode(els.advisorTopicsList);
+    const topics = Array.isArray(h.tier1_research_topics) ? h.tier1_research_topics : [];
+    if (topics.length === 0) {
+      els.advisorTopicsList.appendChild(
+        createEl("p", "muted-copy", "No research topics available.")
+      );
+    } else {
+      for (const topic of topics) {
+        const box = createEl("div", "card panel-card");
+        box.style.padding = "14px 16px";
+        const head = createEl("div", "panel-header");
+        head.style.marginBottom = "6px";
+        head.appendChild(createEl("span", "panel-title", topic.title));
+
+        const copyBtn = createEl("button", "btn btn-ghost btn-sm", "Copy Query");
+        copyBtn.type = "button";
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(topic.anonymous_query || "");
+            showToast(`Copied zero-PII query: "${topic.title}"`, "emerald");
+          } catch (_err) {
+            showToast("Unable to access clipboard; copy the query manually.", "amber");
+          }
+        });
+        head.appendChild(copyBtn);
+
+        box.appendChild(head);
+        box.appendChild(createEl("p", "muted-copy", topic.why_relevant));
+        const queryCode = createEl("code", "mono-subtle", topic.anonymous_query);
+        queryCode.style.display = "block";
+        queryCode.style.marginTop = "8px";
+        box.appendChild(queryCode);
+        els.advisorTopicsList.appendChild(box);
+      }
+    }
+  }
+
+  async function handleAdvisorPreview(event) {
+    event.preventDefault();
+    const question = (els.advisorQuestion.value || "").trim();
+    const mode = els.advisorCoarsenMode.value || "bucket_100_usd";
+    const blocklistTerms = (els.advisorBlocklist.value || "")
+      .split(",")
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+
+    els.btnAdvisorPreview.disabled = true;
+    els.btnAdvisorPreview.textContent = "Checking Privacy Firewall\u2026";
+    els.btnAdvisorApprove.disabled = true;
+
+    try {
+      const result = await apiFetch("/api/advisor/preview", {
+        method: "POST",
+        body: {
+          question,
+          mode,
+          blocklist_terms: blocklistTerms,
+        },
+      });
+      state.advisorPreview = result;
+      els.advisorPreviewResult.hidden = false;
+
+      if (result.passed) {
+        els.advisorLeakBadge.className = "pill pill-emerald";
+        els.advisorLeakBadge.textContent = "LeakVerifier Passed";
+        els.btnAdvisorApprove.disabled = false;
+      } else {
+        els.advisorLeakBadge.className = "pill pill-rose";
+        els.advisorLeakBadge.textContent = "Blocked by Privacy Firewall";
+        els.btnAdvisorApprove.disabled = true;
+      }
+
+      els.advisorPayloadSha.textContent = `SHA-256: ${result.payload_sha256 || ""}`;
+
+      clearNode(els.advisorViolationsList);
+      const violations = Array.isArray(result.violations) ? result.violations : [];
+      if (violations.length > 0) {
+        els.advisorViolationsList.hidden = false;
+        for (const v of violations) {
+          els.advisorViolationsList.appendChild(
+            createEl("div", "alert alert-rose", `[${v.rule}] ${v.detail}`)
+          );
+        }
+      } else {
+        els.advisorViolationsList.hidden = true;
+      }
+
+      els.advisorPayloadJson.textContent = JSON.stringify(result.payload || {}, null, 2);
+    } catch (err) {
+      showToast(err.message || "Failed to generate advisor preview", "rose");
+    } finally {
+      els.btnAdvisorPreview.disabled = false;
+      els.btnAdvisorPreview.textContent = "Preview Anonymized Payload";
+    }
+  }
+
+  async function handleAdvisorApprove() {
+    const preview = state.advisorPreview;
+    if (!preview || !preview.passed || !preview.payload_sha256) return;
+
+    els.btnAdvisorApprove.disabled = true;
+    els.btnAdvisorApprove.textContent = "Recording Approval\u2026";
+    try {
+      const res = await apiFetch("/api/advisor/approve", {
+        method: "POST",
+        body: { payload_sha256: preview.payload_sha256 },
+      });
+      const shortSha = String(res.payload_sha256 || "").slice(0, 12);
+      showToast(`Outbound payload approved and audit-logged (${shortSha}\u2026).`, "emerald");
+    } catch (err) {
+      showToast(err.message || "Approval failed", "rose");
+      els.btnAdvisorApprove.disabled = false;
+    } finally {
+      els.btnAdvisorApprove.textContent = "Approve Outbound Payload";
+    }
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = String(reader.result || "");
+        const commaIdx = raw.indexOf(",");
+        resolve(commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw);
+      };
+      reader.onerror = () => reject(new Error("Could not read selected file."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleStatementUpload() {
+    if (state.uploading) return;
+    const files = els.inputUploadStatement.files;
+    if (!files || files.length === 0) return;
+
+    const file = files[0];
+    state.uploading = true;
+    els.labelUploadStatement.textContent = "Uploading\u2026";
+    try {
+      const contentB64 = await readFileAsBase64(file);
+      const result = await apiFetch("/api/inbox/upload", {
+        method: "POST",
+        body: {
+          filename: file.name,
+          content_b64: contentB64,
+        },
+      });
+      if (state.status) {
+        state.status.inbox_count = result.inbox_count;
+        renderStatusMeta();
+      } else {
+        await refreshStatus();
+      }
+      showToast(`Uploaded "${result.saved_name}" to Inbox (${result.inbox_count} pending).`, "emerald");
+    } catch (err) {
+      showToast(err.message || "Statement upload failed", "rose");
+    } finally {
+      state.uploading = false;
+      els.inputUploadStatement.value = "";
+      els.labelUploadStatement.textContent = "Upload PDF / CSV / OFX";
+    }
+  }
+
+  /* --------------------------------------------------------------------------
    * Inbox Scanning
    * ------------------------------------------------------------------------ */
 
@@ -944,6 +1231,8 @@
 
     state.dashboard = null;
     state.review = null;
+    state.advisorHealth = null;
+    state.advisorPreview = null;
     state.unlockMeta = null;
     state.categoryMap.clear();
     clearNode(els.categoryChart);
@@ -951,6 +1240,13 @@
     clearNode(els.reviewList);
     clearNode(els.accountsTableBody);
     clearNode(els.statementsTableBody);
+    clearNode(els.advisorAllocation);
+    clearNode(els.advisorRecsList);
+    clearNode(els.advisorTopicsList);
+    clearNode(els.advisorViolationsList);
+    els.advisorPreviewResult.hidden = true;
+    els.advisorPayloadJson.textContent = "";
+    els.btnAdvisorApprove.disabled = true;
     els.heroSafeAmount.textContent = "\u2014";
     els.heroLiquid.textContent = "\u2014";
     els.heroBills.textContent = "\u2014";
@@ -1062,6 +1358,9 @@
     els.formInit.addEventListener("submit", handleInitSubmit);
     els.formUnlock.addEventListener("submit", handleUnlockSubmit);
     els.formAddAccount.addEventListener("submit", handleAddAccount);
+    els.formAdvisorPreview.addEventListener("submit", handleAdvisorPreview);
+    els.btnAdvisorApprove.addEventListener("click", handleAdvisorApprove);
+    els.inputUploadStatement.addEventListener("change", handleStatementUpload);
 
     els.btnCopyRecovery.addEventListener("click", async () => {
       const key = els.recoveryKeyValue.textContent || "";

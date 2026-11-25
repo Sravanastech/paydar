@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import re
 import shutil
 from pathlib import Path
@@ -18,6 +20,8 @@ from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.store.repos import NewAccount, NewTransaction, Repos
 from paydar.store.vault import Vault
 from paydar_contracts.folder import PaydarPaths
+from reportlab.lib.pagesizes import letter
+from reportlab.pdfgen import canvas
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SYNTHETIC_DIR = REPO_ROOT / "fixtures" / "synthetic"
@@ -437,3 +441,178 @@ def test_fastapi_http_end_to_end(tmp_path: Path) -> None:  # noqa: PLR0915
     assert client.get("/api/dashboard").status_code == 423
     assert client.get("/api/review").status_code == 423
     _ = acct_id
+
+
+def _build_pdf_bytes(lines: list[str]) -> bytes:
+    """Render lines of text onto a single-page PDF via reportlab."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    y = 750
+    c.setFont("Helvetica", 10)
+    for line in lines:
+        c.drawString(50, y, line)
+        y -= 16
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_pdf_upload_scan_and_advisor_privacy_gate(tmp_path: Path) -> None:  # noqa: PLR0915
+    """Upload a real PDF statement, scan/reconcile it, check offline advisor, and verify privacy gate + audit chain."""
+    paths = PaydarPaths(tmp_path / "pdf_advisor_home")
+    app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
+    client = TestClient(app)
+
+    # Locked vault rejects all 4 new endpoints with 423
+    assert client.get("/api/advisor/health").status_code == 423
+    assert (
+        client.post(
+            "/api/inbox/upload",
+            json={"filename": "stmt.pdf", "content_b64": base64.b64encode(b"x").decode()},
+        ).status_code
+        == 423
+    )
+    assert client.post("/api/advisor/preview", json={"question": "test"}).status_code == 423
+    assert client.post("/api/advisor/approve", json={"payload_sha256": "0" * 64}).status_code == 423
+
+    # Init & unlock
+    assert client.post("/api/init", json={"passphrase": "pdf-vault-pass!"}).status_code == 200
+    assert client.post("/api/unlock", json={"passphrase": "pdf-vault-pass!"}).status_code == 200
+
+    # Reject path traversal and unsupported extensions
+    assert (
+        client.post(
+            "/api/inbox/upload",
+            json={"filename": "../evil.pdf", "content_b64": base64.b64encode(b"pdf").decode()},
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/api/inbox/upload",
+            json={"filename": "malware.exe", "content_b64": base64.b64encode(b"exe").decode()},
+        ).status_code
+        == 400
+    )
+
+    # Generate a real bank statement PDF with reportlab
+    pdf_bytes = _build_pdf_bytes(
+        [
+            "SynthBank Checking Statement",
+            "Account Number: XXXX-4821",
+            "Statement Period: 07/01/2026 - 07/31/2026",
+            "Opening Balance: $1,500.00",
+            "Closing Balance: $2,360.25",
+            "Date Description Amount",
+            "07/01/2026 ACME CORP DIRECT DEPOSIT $2,500.00",
+            "07/03/2026 METRO APARTMENTS RENT -$1,450.00",
+            "07/12/2026 WHOLE FOODS MARKET ($124.75)",
+            "07/19/2026 STARBUCKS COFFEE -$15.00",
+            "07/25/2026 LATE FEE -$50.00",
+            "Page 1 of 1",
+        ]
+    )
+
+    r_upload = client.post(
+        "/api/inbox/upload",
+        json={
+            "filename": "synthbank_2026_07.pdf",
+            "content_b64": base64.b64encode(pdf_bytes).decode("ascii"),
+        },
+    )
+    assert r_upload.status_code == 200
+    upload_data = r_upload.json()
+    assert upload_data["saved_name"] == "synthbank_2026_07.pdf"
+    assert upload_data["size_bytes"] == len(pdf_bytes)
+    assert upload_data["inbox_count"] == 1
+
+    # Scan inbox and verify reconciled dashboard balance
+    r_scan = client.post(
+        "/api/inbox/scan",
+        json={"mode": "retain", "auto_create_accounts": True},
+    )
+    assert r_scan.status_code == 200
+    scan_data = r_scan.json()
+    assert scan_data["files_processed"] == 1
+    assert scan_data["rows_inserted"] == 5
+
+    r_dash = client.get("/api/dashboard")
+    assert r_dash.status_code == 200
+    dash = r_dash.json()
+    assert dash["liquid_balance_cents"] == 236025
+    assert dash["provisional"] is False
+
+    # Offline advisor health report
+    r_health = client.get("/api/advisor/health")
+    assert r_health.status_code == 200
+    health = r_health.json()
+    assert health["as_of"] == "2026-07-31"
+    assert 0 <= health["health_score"] <= 100
+    assert health["income_cents"] == 250000
+    assert health["liquid_balance_cents"] == 236025
+    assert health["fees_interest_cents"] >= 0
+    assert isinstance(health["needs_pct"], int)
+    assert isinstance(health["wants_pct"], int)
+    assert isinstance(health["savings_pct"], int)
+    assert isinstance(health["debt_pct"], int)
+    assert len(health["recommendations"]) >= 1
+    assert len(health["tier1_research_topics"]) >= 2
+
+    # Privacy firewall preview: SSN + blocklist term must be blocked
+    r_blocked = client.post(
+        "/api/advisor/preview",
+        json={
+            "question": "My SSN is 123-45-6789 and I work at Acme Corp.",
+            "mode": "bucket_100_usd",
+            "blocklist_terms": ["Acme Corp"],
+        },
+    )
+    assert r_blocked.status_code == 200
+    blocked_data = r_blocked.json()
+    assert blocked_data["passed"] is False
+    violation_rules = {v["rule"] for v in blocked_data["violations"]}
+    assert "ssn_pattern" in violation_rules
+    assert "blocklist_term" in violation_rules
+
+    # Privacy firewall preview: clean question passes
+    r_clean = client.post(
+        "/api/advisor/preview",
+        json={
+            "question": "How can I build a 3 month emergency fund faster?",
+            "mode": "bucket_100_usd",
+            "blocklist_terms": ["Acme Corp"],
+        },
+    )
+    assert r_clean.status_code == 200
+    clean_data = r_clean.json()
+    assert clean_data["passed"] is True
+    assert clean_data["violations"] == []
+    assert clean_data["payload"]["schema_version"] == "v1"
+    clean_sha = clean_data["payload_sha256"]
+    assert len(clean_sha) == 64
+
+    # Approve outbound payload
+    r_approve = client.post("/api/advisor/approve", json={"payload_sha256": clean_sha})
+    assert r_approve.status_code == 200
+    assert r_approve.json() == {"approved": True, "payload_sha256": clean_sha}
+
+    # Lock via API and verify audit hash chain + zero question leakage in audit_events
+    assert client.post("/api/lock").status_code == 200
+    vault = Vault.open(paths)
+    vault.unlock("pdf-vault-pass!")
+    try:
+        assert vault.verify_chain() == (True, None)
+        with vault.read() as conn:
+            audit_rows = conn.execute(
+                "SELECT event_type, payload_json FROM audit_events ORDER BY seq ASC"
+            ).fetchall()
+        event_types = [str(r["event_type"]) for r in audit_rows]
+        assert "outbound_blocked" in event_types
+        assert "outbound_preview" in event_types
+        assert "outbound_approved" in event_types
+        all_payloads = " ".join(str(r["payload_json"]) for r in audit_rows)
+        assert "123-45-6789" not in all_payloads
+        assert "Acme Corp" not in all_payloads
+        assert "emergency fund" not in all_payloads
+    finally:
+        vault.lock()

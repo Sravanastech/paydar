@@ -7,10 +7,16 @@ import hashlib
 import io
 from pathlib import Path
 
-from paydar_contracts.parse import ParseError, ParseErrorCode, ParseResult
+from paydar_contracts.parse import ParseError, ParseResult
 
 from paydar_parser.csv_profiles import load_profiles, parse_csv
 from paydar_parser.ofx import parse_ofx
+from paydar_parser.pdf_parser import (
+    PdfNoStatementError,
+    PdfPasswordInvalid,
+    PdfPasswordRequired,
+    parse_pdf,
+)
 from paydar_parser.sniff import detect_format, pdf_is_encrypted
 
 _DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
@@ -69,13 +75,35 @@ def _parse_csv_bytes(
         return ParseError(job_id=job_id, error_code="parse_failed")
 
 
-def parse_file(
+def _parse_pdf_bytes(
+    data: bytes,
+    *,
+    job_id: str,
+    file_sha256: str,
+    password: str | None,
+) -> ParseResult | ParseError:
+    if pdf_is_encrypted(data) and password is None:
+        return ParseError(job_id=job_id, error_code="needs_password")
+    try:
+        return parse_pdf(data, job_id=job_id, file_sha256=file_sha256, password=password)
+    except PdfPasswordRequired:
+        return ParseError(job_id=job_id, error_code="needs_password")
+    except PdfPasswordInvalid:
+        return ParseError(job_id=job_id, error_code="parse_failed")
+    except PdfNoStatementError:
+        return ParseError(job_id=job_id, error_code="no_parser")
+    except (ValueError, KeyError):
+        return ParseError(job_id=job_id, error_code="parse_failed")
+
+
+def parse_file(  # noqa: PLR0913
     path: Path,
     *,
     job_id: str,
     expected_sha256: str | None = None,
     profiles_dir: Path | None = None,
     max_bytes: int = 25 * 1024 * 1024,
+    password: str | None = None,
 ) -> ParseResult | ParseError:
     """Validate and parse a statement file in isolation."""
     checked = _read_checked_bytes(
@@ -90,8 +118,12 @@ def parse_file(
 
     fmt = detect_format(data[:_SNIFF_HEAD_BYTES], path.name)
     if fmt == "pdf":
-        code: ParseErrorCode = "needs_password" if pdf_is_encrypted(data) else "no_parser"
-        return ParseError(job_id=job_id, error_code=code)
+        return _parse_pdf_bytes(
+            data,
+            job_id=job_id,
+            file_sha256=actual_sha256,
+            password=password,
+        )
     if fmt == "unknown":
         return ParseError(job_id=job_id, error_code="unsupported_type")
     if fmt == "ofx":
