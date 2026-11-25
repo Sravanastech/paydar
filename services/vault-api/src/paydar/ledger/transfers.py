@@ -20,13 +20,15 @@ _TRANSFER_PATTERN_RE = re.compile(
     r"|PAYMENT\s*RECEIVED"
     r"|ONLINE\s+TRANSFER"
     r"|ONLINE\s+PAYMENT"
+    r"|MOBILE\s+PMT"
+    r"|WEB\s+PYMT"
     r"|ACH\s+PAYMENT"
     r"|E-?PAYMENT"
     r"|EPAY"
     r"|CCPYMT"
     r"|CREDIT\s+CRD"
-    r"|WITHDRAWAL\s+TO\s+.*(?:SAVINGS|CHECKING)"
-    r"|DEPOSIT\s+FROM\s+.*(?:SAVINGS|CHECKING)"
+    r"|WITHDRAWAL\s+(?:TO|FROM)\s+.*(?:SAVINGS?|CHECKING)"
+    r"|DEPOSIT\s+FROM\s+.*(?:SAVINGS?|CHECKING)"
     r")\b",
     re.IGNORECASE,
 )

@@ -15,10 +15,18 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("DIRECT DEPOSIT", "contains", "income_paycheck"),
     ("PAYROLL", "contains", "income_paycheck"),
     ("DIR DEP", "contains", "income_paycheck"),
+    ("FUNDRISE", "contains", "inv_dividends_interest"),
     ("UPWORK", "contains", "income_side_hustle"),
     ("STRIPE", "contains", "income_side_hustle"),
     ("CASHBACK", "contains", "rewards_cashback"),
     ("REWARDS CREDIT", "contains", "rewards_cashback"),
+    # Internal Transfers & Card Payments
+    ("MOBILE PMT", "contains", "internal_transfer"),
+    ("WEB PYMT", "contains", "internal_transfer"),
+    # Auto & Personal Loans
+    ("HMFUSA", "contains", "auto_loan_payment"),
+    ("HYUNDAI MOTOR", "contains", "auto_loan_payment"),
+    ("SOFI BANK PL", "contains", "loans_debt_payment"),
     # Housing & HOA
     ("RENT", "contains", "housing_rent"),
     ("APARTMENT", "contains", "housing_rent"),
@@ -26,6 +34,8 @@ SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
     ("MORTGAGE", "contains", "housing_rent"),
     ("HOA", "contains", "housing_hoa"),
     ("HOMEOWNERS ASSOC", "contains", "housing_hoa"),
+    # Travel before Groceries so COSTCO TRAVEL does not match COSTCO
+    ("COSTCO TRAVEL", "contains", "travel_flights_lodging"),
     # Groceries
     ("WHOLE FOODS", "contains", "groceries"),
     ("WHOLEFDS", "contains", "groceries"),

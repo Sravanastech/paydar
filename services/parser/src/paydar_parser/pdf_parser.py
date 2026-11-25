@@ -194,7 +194,7 @@ _NON_CONTINUATION_RE = re.compile(
     r"|continued\b"
     r"|date\s+(?:post\s+date\s+)?description\b"
     r"|trans(?:action)?\s+date\b"
-    r"|total\b|subtotal\b|\d{4}\s+total\b"
+    r"|total\b|subtotal\b|\d{4}\s+totals?\b"
     r"|see\s*reverse"
     r"|(?:opening|beginning|previous|closing|ending|new)\s+balance\b"
     r"|minimum\s+payment\b|payment\s+due\b|credit\s+limit\b"

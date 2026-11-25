@@ -471,7 +471,13 @@
     els.heroProvisionalBadge.hidden = !d.provisional;
     els.heroAsOf.textContent = formatTimestamp(d.as_of);
 
-    // Summary Strip
+    // Summary Strip (labels match active period so 2+ months never reads as "Monthly")
+    const activePeriod = d.active_period || state.activePeriod || "30d";
+    const periodLabel = formatPeriodLabel(activePeriod);
+    const kpiIncomeLabel = document.getElementById("kpi-income-label");
+    const kpiSpendLabel = document.getElementById("kpi-spend-label");
+    if (kpiIncomeLabel) kpiIncomeLabel.textContent = `${periodLabel} Income`;
+    if (kpiSpendLabel) kpiSpendLabel.textContent = `${periodLabel} Net Spend`;
     els.kpiIncome.textContent = formatCents(d.income_cents);
     els.kpiSpend.textContent = formatCents(d.net_spend_cents);
 

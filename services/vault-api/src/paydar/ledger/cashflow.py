@@ -55,7 +55,15 @@ def summarise(
             else:
                 unmatched_transfer_cents += signed_user
         elif line.direction is Direction.INFLOW:
-            income_cents += signed_user
+            if line.group_key in ("income", "unassigned"):
+                income_cents += signed_user
+            else:
+                # Non-income inflows (e.g. P2P Zelle/Venmo splits received back or refunds)
+                # net against their category spend rather than inflating earned income.
+                spend_delta = -signed_user
+                net_spend_cents += spend_delta
+                key = (line.category_id, line.group_key)
+                category_totals[key] = category_totals.get(key, 0) + spend_delta
         elif line.direction in (Direction.OUTFLOW, Direction.CONTRA_EXPENSE):
             spend_delta = -signed_user
             net_spend_cents += spend_delta
