@@ -24,6 +24,8 @@ from paydar.crypto.lockstate import VaultLocked
 from paydar.crypto.throttle import UnlockThrottled
 from paydar.ingest.absorb import scan_and_import_inbox
 from paydar.insights.safe_to_spend import compute_dashboard_insights
+from paydar.ledger.models import AccountClass
+from paydar.ledger.money import user_cents
 from paydar.store.repos import NewAccount, Repos
 from paydar.store.vault import Vault
 
@@ -323,11 +325,21 @@ def create_app(  # noqa: PLR0915
                 {
                     "tx_id": t.tx_id,
                     "account_id": t.account_id,
+                    "account_label": account_labels.get(t.account_id, t.account_id),
                     "tx_date": t.tx_date,
                     "post_date": t.post_date,
                     "raw_description": t.raw_description,
                     "normalized_merchant": t.normalized_merchant,
                     "amount_cents": t.amount_cents,
+                    "user_amount_cents": user_cents(
+                        AccountClass(
+                            next(
+                                (a.account_class for a in accounts if a.account_id == t.account_id),
+                                "asset",
+                            )
+                        ),
+                        t.amount_cents,
+                    ),
                     "category_id": t.category_id,
                     "direction": t.direction,
                     "needs_review": t.needs_review,
@@ -354,20 +366,35 @@ def create_app(  # noqa: PLR0915
                 repos = Repos(conn)
                 txs = repos.list_transactions(needs_review=True)
                 categories = repos.list_categories(active_only=True)
+                accounts = repos.list_accounts(active_only=False)
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
 
+        acct_by_id = {a.account_id: a for a in accounts}
         return {
             "count": len(txs),
             "items": [
                 {
                     "tx_id": t.tx_id,
                     "account_id": t.account_id,
+                    "account_label": (
+                        acct_by_id[t.account_id].display_label
+                        if t.account_id in acct_by_id
+                        else t.account_id
+                    ),
                     "tx_date": t.tx_date,
                     "post_date": t.post_date,
                     "raw_description": t.raw_description,
                     "normalized_merchant": t.normalized_merchant,
                     "amount_cents": t.amount_cents,
+                    "user_amount_cents": user_cents(
+                        AccountClass(
+                            acct_by_id[t.account_id].account_class
+                            if t.account_id in acct_by_id
+                            else "asset"
+                        ),
+                        t.amount_cents,
+                    ),
                     "category_id": t.category_id,
                     "direction": t.direction,
                     "review_reason": t.review_reason,

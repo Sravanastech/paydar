@@ -194,13 +194,18 @@ _NON_CONTINUATION_RE = re.compile(
     r"|continued\b"
     r"|date\s+(?:post\s+date\s+)?description\b"
     r"|trans(?:action)?\s+date\b"
-    r"|total\b|subtotal\b"
+    r"|total\b|subtotal\b|\d{4}\s+total\b"
+    r"|see\s*reverse"
     r"|(?:opening|beginning|previous|closing|ending|new)\s+balance\b"
     r"|minimum\s+payment\b|payment\s+due\b|credit\s+limit\b"
     r"|statement\s+(?:period|closing|summary)\b"
     r"|account\s+(?:number|summary|ending)\b"
     r"|customer\s+service\b|www\.|https?://"
     r")",
+    re.IGNORECASE,
+)
+_BALANCE_TABLE_HEADER_RE = re.compile(
+    r"^\s*date\s+description\s+(?:category\s+)?amount\s+balance\s*$",
     re.IGNORECASE,
 )
 
@@ -398,6 +403,9 @@ def _normalize_tx_amount(
     if account_type == "credit_card":
         is_neg = negative or is_cr or (not is_dr and section == "credits")
         return -abs_cents if is_neg else abs_cents
+    if account_type in ("loan", "mortgage"):
+        # Loan statement payment rows reduce principal owed (negative in liability perspective)
+        return -abs_cents
 
     # Checking / savings: deposits/credits positive, debits/withdrawals negative
     is_neg = negative or is_dr or (not is_cr and section in ("debits", "fees"))
@@ -470,9 +478,15 @@ def _extract_rows(
     drafts: list[_DraftRow] = []
     current_draft: _DraftRow | None = None
     section: _SectionKind | None = None
+    in_balance_table = False
 
     for page_num, lines in pages_lines:
         for line in lines:
+            if _BALANCE_TABLE_HEADER_RE.match(line):
+                in_balance_table = True
+                current_draft = None
+                continue
+
             detected_section = _detect_section(line)
             if detected_section is not None:
                 section = detected_section
@@ -483,18 +497,30 @@ def _extract_rows(
                 current_draft = None
                 continue
 
+            if in_balance_table and _TX_ROW_TWO_AMOUNTS_RE.match(line) is None:
+                if _LEADING_DATE_RE.match(line):
+                    # In an AMOUNT + BALANCE table, single-amount dated lines (e.g.
+                    # "Withdrawal for $X was Rejected $1,643.51" or "Interest Rate Change $1,000.00")
+                    # are informational notices carrying only the running balance, not transactions.
+                    current_draft = None
+                    continue
+
             matched = _match_tx_line(line)
             if matched is not None:
                 first_date_s, second_date_s, desc, amt_raw = matched
-                if desc.lower().startswith(
-                    (
-                        "opening balance",
-                        "closing balance",
-                        "beginning balance",
-                        "ending balance",
-                        "interest rate change",
-                        "rate change",
+                lower_desc = desc.lower()
+                if (
+                    lower_desc.startswith(
+                        (
+                            "opening balance",
+                            "closing balance",
+                            "beginning balance",
+                            "ending balance",
+                            "interest rate change",
+                            "rate change",
+                        )
                     )
+                    or "was rejected" in lower_desc
                 ):
                     current_draft = None
                     continue

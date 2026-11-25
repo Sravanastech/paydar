@@ -17,10 +17,16 @@ _TRANSFER_PATTERN_RE = re.compile(
     r"\b(?:"
     r"AUTO[- ]?PAY"
     r"|PAYMENT\s+THANK\s+YOU"
+    r"|PAYMENT\s*RECEIVED"
     r"|ONLINE\s+TRANSFER"
+    r"|ONLINE\s+PAYMENT"
     r"|ACH\s+PAYMENT"
     r"|E-?PAYMENT"
+    r"|EPAY"
+    r"|CCPYMT"
     r"|CREDIT\s+CRD"
+    r"|WITHDRAWAL\s+TO\s+.*(?:SAVINGS|CHECKING)"
+    r"|DEPOSIT\s+FROM\s+.*(?:SAVINGS|CHECKING)"
     r")\b",
     re.IGNORECASE,
 )
@@ -39,8 +45,9 @@ def classify_direction(
     is_transfer_candidate: bool,
 ) -> Direction:
     """Classify the cash-flow direction of a transaction line."""
-    _ = kind_hint
     if is_transfer_candidate:
+        return Direction.TRANSFER
+    if account_class is AccountClass.LIABILITY and kind_hint is KindHint.PAYMENT:
         return Direction.TRANSFER
     if amount_cents == 0:
         return Direction.ADJUSTMENT

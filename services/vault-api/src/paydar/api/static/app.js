@@ -616,10 +616,23 @@
       catTd.appendChild(createEl("span", catClass, formatCategoryLabel(tx.category_id)));
       tr.appendChild(catTd);
 
-      // Amount
-      const isCredit = tx.direction === "credit" || tx.direction === "inflow";
-      const amtClass = isCredit ? "col-right money text-emerald" : "col-right money";
-      const amtText = formatCents(tx.amount_cents, { showPlus: isCredit });
+      // Amount (strict user perspective: + = earned/saved, - = expense, transfer = neutral)
+      const userAmt =
+        typeof tx.user_amount_cents === "number" ? tx.user_amount_cents : tx.amount_cents;
+      const isTransfer =
+        tx.direction === "transfer" || tx.category_id === "internal_transfer";
+      let amtClass = "col-right money";
+      let amtText;
+      if (isTransfer) {
+        amtClass = "col-right money mono-subtle";
+        amtText = `\u2194 ${formatCents(Math.abs(userAmt))}`;
+      } else if (userAmt > 0) {
+        amtClass = "col-right money text-emerald";
+        amtText = formatCents(userAmt, { showPlus: true });
+      } else {
+        amtClass = "col-right money text-rose";
+        amtText = formatCents(userAmt);
+      }
       tr.appendChild(createEl("td", amtClass, amtText));
 
       els.recentTxBody.appendChild(tr);
@@ -711,9 +724,21 @@
         left.appendChild(createEl("div", "review-raw", item.raw_description));
       }
 
-      // Right column: amount & controls
+      // Right column: amount & controls (user perspective +/-)
       const right = createEl("div", "review-right");
-      right.appendChild(createEl("div", "review-amount money", formatCents(item.amount_cents)));
+      const itemUserAmt =
+        typeof item.user_amount_cents === "number" ? item.user_amount_cents : item.amount_cents;
+      const itemIsTransfer =
+        item.direction === "transfer" || item.category_id === "internal_transfer";
+      const itemAmtClass = itemIsTransfer
+        ? "review-amount money mono-subtle"
+        : itemUserAmt > 0
+          ? "review-amount money text-emerald"
+          : "review-amount money text-rose";
+      const itemAmtText = itemIsTransfer
+        ? `\u2194 ${formatCents(Math.abs(itemUserAmt))}`
+        : formatCents(itemUserAmt, { showPlus: itemUserAmt > 0 });
+      right.appendChild(createEl("div", itemAmtClass, itemAmtText));
 
       const controls = createEl("div", "review-controls");
       const select = buildCategorySelect(categories, item.category_id);

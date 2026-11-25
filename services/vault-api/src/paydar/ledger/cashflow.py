@@ -44,18 +44,23 @@ def summarise(
 
         signed_user = user_cents(line.account_class, line.amount_cents)
 
-        if line.direction is Direction.INFLOW:
+        is_transfer = (
+            line.direction is Direction.TRANSFER
+            or line.group_key == "transfer"
+            or line.category_id == "internal_transfer"
+        )
+        if is_transfer:
+            if line.transfer_status is TransferStatus.MATCHED:
+                matched_transfer_lines += 1
+            else:
+                unmatched_transfer_cents += signed_user
+        elif line.direction is Direction.INFLOW:
             income_cents += signed_user
         elif line.direction in (Direction.OUTFLOW, Direction.CONTRA_EXPENSE):
             spend_delta = -signed_user
             net_spend_cents += spend_delta
             key = (line.category_id, line.group_key)
             category_totals[key] = category_totals.get(key, 0) + spend_delta
-        elif line.direction is Direction.TRANSFER:
-            if line.transfer_status is TransferStatus.MATCHED:
-                matched_transfer_lines += 1
-            else:
-                unmatched_transfer_cents += signed_user
 
     by_category = tuple(
         CategorySpend(category_id=cat_id, group_key=grp_key, net_spend_cents=spend)
