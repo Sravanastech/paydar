@@ -2,7 +2,7 @@
 name = "paydar-workspace"
 version = "0.0.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["paydar-contracts", "paydar-vault-api", "paydar-fixtures", "paydar-eval"]
+dependencies = ["paydar-contracts", "paydar-vault-api", "paydar-parser", "paydar-fixtures", "paydar-eval"]
 
 [dependency-groups]
 dev = [
@@ -13,6 +13,8 @@ dev = [
   "mypy>=1.13",
   "import-linter>=2.1",
   "pip-audit>=2.7",
+  "httpx>=0.28.1",
+  "types-pyyaml>=6.0.12.20261122",
 ]
 
 [tool.uv]
@@ -24,6 +26,7 @@ members = ["libs/*", "services/*", "tools/*"]
 [tool.uv.sources]
 paydar-contracts = { workspace = true }
 paydar-vault-api = { workspace = true }
+paydar-parser = { workspace = true }
 paydar-fixtures = { workspace = true }
 paydar-eval = { workspace = true }
 
@@ -52,13 +55,19 @@ markers = [
 ]
 
 [tool.importlinter]
-root_packages = ["paydar"]
+root_packages = ["paydar", "paydar_parser", "paydar_contracts"]
 
 [[tool.importlinter.contracts]]
 name = "ledger is pure"
 type = "forbidden"
 source_modules = ["paydar.ledger"]
 forbidden_modules = ["paydar.crypto", "paydar.store", "paydar.ingest", "paydar.categorize", "paydar.insights", "paydar.api"]
+
+[[tool.importlinter.contracts]]
+name = "parser is isolated from vault"
+type = "forbidden"
+source_modules = ["paydar_parser"]
+forbidden_modules = ["paydar"]
 
 [[tool.importlinter.contracts]]
 name = "layers"

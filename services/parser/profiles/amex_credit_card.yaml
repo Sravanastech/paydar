@@ -1,0 +1,14 @@
+profile_id: amex_credit_card
+institution_key: amex
+account_type: credit_card
+header_columns:
+  - Date
+  - Description
+  - Amount
+date_column: Date
+description_column: Description
+amount_column: Amount
+date_format: "%m/%d/%Y"
+sign_convention: as_is
+balance_sign: as_is
+row_order: newest_first

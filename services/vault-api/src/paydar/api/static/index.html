@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>Paydar — Local Financial Cockpit</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Loading Gate -->
+    <section id="screen-loading" class="auth-stage" aria-label="Connecting to local vault">
+      <div class="auth-card auth-card-compact">
+        <div class="brand-lockup brand-lockup-center">
+          <svg class="brand-mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+            <rect x="2" y="2" width="24" height="24" rx="6" fill="none" stroke="currentColor" stroke-width="1.75"/>
+            <path d="M9 19V9h5.5a3.5 3.5 0 0 1 0 7H9" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="19" cy="19" r="1.75" fill="currentColor"/>
+          </svg>
+          <span class="brand-name">Paydar</span>
+        </div>
+        <p class="muted-copy text-center">Connecting to local vault&hellip;</p>
+      </div>
+    </section>
+
+    <!-- Initialize Vault Screen -->
+    <section id="screen-init" class="auth-stage" hidden aria-label="Initialize Encrypted Vault">
+      <div class="auth-card">
+        <div class="auth-header">
+          <div class="brand-lockup">
+            <svg class="brand-mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+              <rect x="2" y="2" width="24" height="24" rx="6" fill="none" stroke="currentColor" stroke-width="1.75"/>
+              <path d="M9 19V9h5.5a3.5 3.5 0 0 1 0 7H9" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="19" cy="19" r="1.75" fill="currentColor"/>
+            </svg>
+            <span class="brand-name">Paydar</span>
+          </div>
+          <span class="pill pill-local">127.0.0.1 &bull; Zero Cloud</span>
+        </div>
+
+        <div id="init-form-panel">
+          <h1 class="auth-title">Initialize Your Encrypted Vault</h1>
+          <p class="auth-subtitle">Choose a strong master passphrase. Your ledger is encrypted locally and never leaves this machine.</p>
+
+          <form id="form-init" class="stack-md" novalidate>
+            <div class="field">
+              <label for="init-passphrase">Master Passphrase</label>
+              <input id="init-passphrase" name="passphrase" type="password" autocomplete="new-password" placeholder="Enter passphrase" required>
+            </div>
+            <div class="field">
+              <label for="init-passphrase-confirm">Confirm Passphrase</label>
+              <input id="init-passphrase-confirm" name="passphrase_confirm" type="password" autocomplete="new-password" placeholder="Re-enter passphrase" required>
+            </div>
+            <div id="init-error" class="alert alert-rose" role="alert" hidden></div>
+            <button id="btn-init-submit" type="submit" class="btn btn-primary btn-full">Create Encrypted Vault</button>
+          </form>
+        </div>
+
+        <div id="init-recovery-panel" hidden>
+          <div class="recovery-badge-row">
+            <span class="pill pill-amber">Shown Once Only</span>
+          </div>
+          <h1 class="auth-title">Save Your Recovery Key</h1>
+          <p class="auth-subtitle">Store this key offline in a password manager or printed safe. If you forget your passphrase, this is the only way to recover your vault.</p>
+
+          <div class="recovery-box">
+            <code id="recovery-key-value" class="recovery-key-code"></code>
+            <button id="btn-copy-recovery" type="button" class="btn btn-ghost btn-sm">Copy Key</button>
+          </div>
+
+          <button id="btn-recovery-confirmed" type="button" class="btn btn-primary btn-full">I have saved my recovery key</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Unlock Vault Screen -->
+    <section id="screen-unlock" class="auth-stage" hidden aria-label="Unlock Vault">
+      <div class="auth-card">
+        <div class="auth-header">
+          <div class="brand-lockup">
+            <svg class="brand-mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+              <rect x="2" y="2" width="24" height="24" rx="6" fill="none" stroke="currentColor" stroke-width="1.75"/>
+              <path d="M9 19V9h5.5a3.5 3.5 0 0 1 0 7H9" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="19" cy="19" r="1.75" fill="currentColor"/>
+            </svg>
+            <span class="brand-name">Paydar</span>
+          </div>
+          <span class="pill pill-local">127.0.0.1 &bull; Zero Cloud</span>
+        </div>
+
+        <h1 class="auth-title">Vault Locked</h1>
+        <p class="auth-subtitle">Enter your master passphrase to decrypt your local financial cockpit.</p>
+
+        <form id="form-unlock" class="stack-md" novalidate>
+          <div class="field">
+            <label for="unlock-passphrase">Master Passphrase</label>
+            <input id="unlock-passphrase" name="passphrase" type="password" autocomplete="current-password" placeholder="Enter passphrase" required>
+          </div>
+          <div id="unlock-error" class="alert alert-rose" role="alert" hidden></div>
+          <button id="btn-unlock-submit" type="submit" class="btn btn-primary btn-full">Unlock Vault</button>
+        </form>
+
+        <div class="auth-footer-meta">
+          <span id="unlock-home-path" class="mono-subtle"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Unlocked Cockpit Shell -->
+    <div id="screen-main" class="main-shell" hidden>
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-lockup">
+            <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
+              <rect x="2" y="2" width="24" height="24" rx="6" fill="none" stroke="currentColor" stroke-width="1.75"/>
+              <path d="M9 19V9h5.5a3.5 3.5 0 0 1 0 7H9" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="19" cy="19" r="1.75" fill="currentColor"/>
+            </svg>
+            <span class="brand-name">Paydar</span>
+          </div>
+          <span class="pill pill-local topbar-local-pill">127.0.0.1 &bull; Local</span>
+        </div>
+
+        <nav class="topbar-nav" aria-label="Primary navigation">
+          <button type="button" class="nav-tab is-active" data-tab="cockpit" aria-current="page">
+            Cockpit
+          </button>
+          <button type="button" class="nav-tab" data-tab="review">
+            Review Queue
+            <span id="nav-review-badge" class="nav-badge" hidden>0</span>
+          </button>
+          <button type="button" class="nav-tab" data-tab="accounts">
+            Accounts &amp; Inbox
+            <span id="nav-inbox-badge" class="nav-badge nav-badge-subtle" hidden>0</span>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button id="btn-quick-scan" type="button" class="btn btn-ghost btn-sm" title="Scan Inbox in safe retain mode">
+            Scan Inbox
+          </button>
+          <button id="btn-privacy-toggle" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" title="Toggle Privacy Blur (Shortcut: P)">
+            <span>Privacy</span>
+            <kbd class="kbd-hint">P</kbd>
+          </button>
+          <button id="btn-lock-vault" type="button" class="btn btn-outline-danger btn-sm">
+            Lock Vault
+          </button>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <!-- Security / Chain Integrity Banner -->
+        <div id="security-banner" class="alert alert-amber banner-spacer" role="status" hidden></div>
+
+        <!-- TAB 1: COCKPIT -->
+        <section id="tab-cockpit" class="tab-panel" aria-label="Financial Cockpit">
+          <!-- Hero Safe-to-Spend Card -->
+          <div class="card hero-card">
+            <div class="hero-top">
+              <div class="hero-eyebrow-group">
+                <span class="eyebrow">Safe-to-Spend &middot; Next 14 Days</span>
+                <span id="hero-provisional-badge" class="pill pill-amber" hidden>Provisional</span>
+              </div>
+              <span id="hero-as-of" class="mono-subtle">As of &mdash;</span>
+            </div>
+
+            <div id="hero-safe-amount" class="hero-figure money">&mdash;</div>
+
+            <div class="hero-equation">
+              <div class="eq-item">
+                <span class="eq-label">Liquid Balance</span>
+                <span id="hero-liquid" class="eq-value money">&mdash;</span>
+              </div>
+              <span class="eq-operator" aria-hidden="true">&minus;</span>
+              <div class="eq-item">
+                <span class="eq-label">Upcoming Bills</span>
+                <span id="hero-bills" class="eq-value money">&mdash;</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Summary Strip -->
+          <div class="kpi-strip">
+            <div class="card kpi-card">
+              <span class="kpi-label">Monthly Income</span>
+              <span id="kpi-income" class="kpi-value money text-emerald">&mdash;</span>
+            </div>
+            <div class="card kpi-card">
+              <span class="kpi-label">Net Spend</span>
+              <span id="kpi-spend" class="kpi-value money">&mdash;</span>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-label-row">
+                <span class="kpi-label">Statements Reconciled</span>
+                <span id="kpi-recon-pill" class="pill pill-muted">&mdash;</span>
+              </div>
+              <span id="kpi-recon" class="kpi-value mono-num">&mdash;</span>
+            </div>
+          </div>
+
+          <!-- Lower Two-Column Grid -->
+          <div class="cockpit-grid">
+            <!-- Spend by Category -->
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Spend by Category</h2>
+                <span id="cat-total-count" class="mono-subtle">0 categories</span>
+              </div>
+              <div id="category-chart" class="category-chart"></div>
+            </div>
+
+            <!-- Recent Transactions -->
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Recent Transactions</h2>
+                <button id="btn-goto-review" type="button" class="link-btn" hidden>Review flagged</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Merchant</th>
+                      <th>Category</th>
+                      <th class="col-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recent-tx-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: REVIEW QUEUE -->
+        <section id="tab-review" class="tab-panel" hidden aria-label="Review Queue">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Review Queue</h1>
+              <p id="review-subtitle" class="section-subtitle">Categorize unreviewed transactions and teach Paydar local merchant rules.</p>
+            </div>
+            <div class="shortcut-bar" aria-label="Keyboard shortcuts">
+              <span><kbd class="kbd-hint">J</kbd>/<kbd class="kbd-hint">K</kbd> Navigate</span>
+              <span><kbd class="kbd-hint">R</kbd> Toggle Rule</span>
+              <span><kbd class="kbd-hint">Enter</kbd> Save</span>
+            </div>
+          </div>
+
+          <div id="review-empty" class="card empty-state-card" hidden>
+            <div class="empty-icon empty-icon-emerald" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28">
+                <path d="M20 6L9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <h2 class="empty-title">Inbox Zero</h2>
+            <p class="empty-copy">Every transaction is categorized and reconciled. Nothing waiting for your review.</p>
+            <div class="empty-actions">
+              <button id="btn-review-back-cockpit" type="button" class="btn btn-primary btn-sm">Back to Cockpit</button>
+              <button id="btn-review-scan" type="button" class="btn btn-ghost btn-sm">Scan Inbox</button>
+            </div>
+          </div>
+
+          <div id="review-list" class="review-list"></div>
+        </section>
+
+        <!-- TAB 3: ACCOUNTS & INBOX -->
+        <section id="tab-accounts" class="tab-panel" hidden aria-label="Accounts and Inbox">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Accounts &amp; Local Inbox</h1>
+              <p class="section-subtitle">Manage local statement ingestion and tracked financial accounts.</p>
+            </div>
+          </div>
+
+          <!-- Inbox & Vault Status Card -->
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">Local Vault Inbox</h2>
+              <span class="pill pill-local">Zero Network Sync</span>
+            </div>
+
+            <div class="inbox-meta-grid">
+              <div class="meta-tile meta-tile-wide">
+                <span class="meta-label">PAYDAR_HOME</span>
+                <code id="inbox-home-path" class="meta-path">&mdash;</code>
+              </div>
+              <div class="meta-tile">
+                <span class="meta-label">Inbox/ Pending</span>
+                <span id="inbox-pending-count" class="meta-number mono-num">0</span>
+              </div>
+              <div class="meta-tile">
+                <span class="meta-label">Needs Attention/</span>
+                <span id="inbox-attention-count" class="meta-number mono-num">0</span>
+              </div>
+            </div>
+
+            <div class="inbox-actions">
+              <button id="btn-scan-retain" type="button" class="btn btn-primary">
+                Scan Inbox (Safe Retain Mode)
+              </button>
+              <button id="btn-scan-absorb" type="button" class="btn btn-ghost">
+                Scan Inbox (Absorb Mode)
+              </button>
+            </div>
+
+            <div id="scan-results-box" class="scan-results" hidden>
+              <div class="scan-summary-row">
+                <span class="scan-summary-label">Last Scan Result</span>
+                <div id="scan-summary-pills" class="scan-summary-pills"></div>
+              </div>
+              <ul id="scan-outcomes-list" class="scan-outcomes-list"></ul>
+            </div>
+          </div>
+
+          <!-- Accounts Grid: Add Account + Accounts Table -->
+          <div class="accounts-layout">
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Add Account</h2>
+              </div>
+              <form id="form-add-account" class="stack-sm" novalidate>
+                <div class="field">
+                  <label for="acc-label">Display Label</label>
+                  <input id="acc-label" name="display_label" type="text" placeholder="e.g., Chase Sapphire Reserve" required>
+                </div>
+                <div class="field">
+                  <label for="acc-institution">Institution Key</label>
+                  <input id="acc-institution" name="institution_key" type="text" placeholder="e.g., chase, bofa, amex, fidelity" required>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="acc-type">Account Type</label>
+                    <select id="acc-type" name="account_type" required>
+                      <option value="checking">Checking</option>
+                      <option value="savings">Savings</option>
+                      <option value="credit_card">Credit Card</option>
+                      <option value="brokerage">Brokerage</option>
+                      <option value="cash">Cash</option>
+                      <option value="loan">Loan</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="acc-last4">Last 4 (optional)</label>
+                    <input id="acc-last4" name="last4" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="1234">
+                  </div>
+                </div>
+                <div id="acc-error" class="alert alert-rose" role="alert" hidden></div>
+                <button id="btn-add-account" type="submit" class="btn btn-primary btn-full">Add Account</button>
+              </form>
+            </div>
+
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Tracked Accounts</h2>
+                <span id="accounts-count" class="mono-subtle">0 accounts</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Account</th>
+                      <th>Type</th>
+                      <th>Reconciliation</th>
+                      <th class="col-right">Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody id="accounts-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Statements Reconciliation History -->
+          <div id="statements-panel" class="card panel-card" hidden>
+            <div class="panel-header">
+              <h2 class="panel-title">Statement Reconciliation</h2>
+              <span id="statements-count" class="mono-subtle">0 statements</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Period</th>
+                    <th>Status</th>
+                    <th class="col-right">Delta</th>
+                  </tr>
+                </thead>
+                <tbody id="statements-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

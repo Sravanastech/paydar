@@ -1,0 +1,890 @@
+"""Typed CRUD repositories for Paydar vault tables."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from paydar_contracts.clock import Clock, SystemClock, utc_ts
+from paydar_contracts.ids import new_ulid
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryRow:
+    category_id: str
+    name: str
+    parent_id: str | None
+    is_container: bool
+    group_key: str | None
+    sort_order: int
+    is_active: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AccountRow:
+    account_id: str
+    display_label: str
+    institution_key: str
+    account_class: str
+    account_type: str
+    last4: str | None
+    owner_label: str | None
+    include_in_sts: bool
+    is_active: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewAccount:
+    display_label: str
+    institution_key: str
+    account_class: str
+    account_type: str
+    account_id: str | None = None
+    last4: str | None = None
+    owner_label: str | None = None
+    include_in_sts: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class IngestionLogRow:
+    file_sha256: str
+    source_name_hint: str
+    file_format: str | None
+    parser_id: str | None
+    status: str
+    lifecycle: str
+    attention_reason: str | None
+    error_code: str | None
+    rows_parsed: int
+    rows_inserted: int
+    rows_duplicate: int
+    first_seen_at: str
+    processed_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NewIngestionLog:
+    file_sha256: str
+    source_name_hint: str
+    status: str = "pending"
+    lifecycle: str = "detected"
+    file_format: str | None = None
+    parser_id: str | None = None
+    attention_reason: str | None = None
+    error_code: str | None = None
+    rows_parsed: int = 0
+    rows_inserted: int = 0
+    rows_duplicate: int = 0
+    processed_at: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StatementFileRow:
+    file_sha256: str
+    media_type: str
+    content: bytes
+    stored_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class StatementRow:
+    statement_id: str
+    account_id: str
+    file_sha256: str
+    period_start: str
+    period_end: str
+    opening_balance_cents: int | None
+    closing_balance_cents: int | None
+    balance_source: str
+    recon_status: str
+    recon_expected_cents: int | None
+    recon_computed_cents: int | None
+    recon_delta_cents: int | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewStatement:
+    account_id: str
+    file_sha256: str
+    period_start: str
+    period_end: str
+    balance_source: str = "none"
+    statement_id: str | None = None
+    opening_balance_cents: int | None = None
+    closing_balance_cents: int | None = None
+    recon_status: str = "pending"
+    recon_expected_cents: int | None = None
+    recon_computed_cents: int | None = None
+    recon_delta_cents: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionRow:
+    tx_id: str
+    account_id: str
+    statement_id: str
+    status: str
+    tx_date: str
+    post_date: str
+    raw_description: str
+    normalized_merchant: str
+    amount_cents: int
+    fitid: str | None
+    dedupe_key: str
+    occurrence_index: int
+    category_id: str
+    direction: str
+    transfer_status: str
+    matched_tx_id: str | None
+    categorization_source: str
+    needs_review: bool
+    review_reason: str | None
+    is_reimbursable: bool
+    note: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NewTransaction:
+    account_id: str
+    statement_id: str
+    tx_date: str
+    post_date: str
+    raw_description: str
+    normalized_merchant: str
+    amount_cents: int
+    dedupe_key: str
+    direction: str
+    tx_id: str | None = None
+    status: str = "posted"
+    fitid: str | None = None
+    occurrence_index: int = 0
+    category_id: str = "uncategorized"
+    transfer_status: str = "n_a"
+    matched_tx_id: str | None = None
+    categorization_source: str = "uncategorized"
+    needs_review: bool = True
+    review_reason: str | None = None
+    is_reimbursable: bool = False
+    note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CategorizationRuleRow:
+    rule_id: str
+    pattern: str
+    match_type: str
+    category_id: str
+    source: str
+    priority: int
+    hit_count: int
+    is_active: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewCategorizationRule:
+    pattern: str
+    match_type: str
+    category_id: str
+    rule_id: str | None = None
+    source: str = "user"
+    priority: int = 100
+
+
+@dataclass(frozen=True, slots=True)
+class CategoryBudgetRow:
+    budget_id: int
+    category_id: str
+    period_kind: str
+    limit_cents: int
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEventRow:
+    seq: int
+    ts: str
+    event_type: str
+    subject_id: str | None
+    payload_json: str
+    prev_hash: str
+    entry_hash: str
+
+
+def _row_to_category(row: sqlite3.Row) -> CategoryRow:
+    return CategoryRow(
+        category_id=str(row["category_id"]),
+        name=str(row["name"]),
+        parent_id=str(row["parent_id"]) if row["parent_id"] is not None else None,
+        is_container=bool(row["is_container"]),
+        group_key=str(row["group_key"]) if row["group_key"] is not None else None,
+        sort_order=int(row["sort_order"]),
+        is_active=bool(row["is_active"]),
+    )
+
+
+def _row_to_account(row: sqlite3.Row) -> AccountRow:
+    return AccountRow(
+        account_id=str(row["account_id"]),
+        display_label=str(row["display_label"]),
+        institution_key=str(row["institution_key"]),
+        account_class=str(row["account_class"]),
+        account_type=str(row["account_type"]),
+        last4=str(row["last4"]) if row["last4"] is not None else None,
+        owner_label=str(row["owner_label"]) if row["owner_label"] is not None else None,
+        include_in_sts=bool(row["include_in_sts"]),
+        is_active=bool(row["is_active"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_ingestion_log(row: sqlite3.Row) -> IngestionLogRow:
+    return IngestionLogRow(
+        file_sha256=str(row["file_sha256"]),
+        source_name_hint=str(row["source_name_hint"]),
+        file_format=str(row["file_format"]) if row["file_format"] is not None else None,
+        parser_id=str(row["parser_id"]) if row["parser_id"] is not None else None,
+        status=str(row["status"]),
+        lifecycle=str(row["lifecycle"]),
+        attention_reason=(
+            str(row["attention_reason"]) if row["attention_reason"] is not None else None
+        ),
+        error_code=str(row["error_code"]) if row["error_code"] is not None else None,
+        rows_parsed=int(row["rows_parsed"]),
+        rows_inserted=int(row["rows_inserted"]),
+        rows_duplicate=int(row["rows_duplicate"]),
+        first_seen_at=str(row["first_seen_at"]),
+        processed_at=str(row["processed_at"]) if row["processed_at"] is not None else None,
+    )
+
+
+def _row_to_statement(row: sqlite3.Row) -> StatementRow:
+    return StatementRow(
+        statement_id=str(row["statement_id"]),
+        account_id=str(row["account_id"]),
+        file_sha256=str(row["file_sha256"]),
+        period_start=str(row["period_start"]),
+        period_end=str(row["period_end"]),
+        opening_balance_cents=(
+            int(row["opening_balance_cents"]) if row["opening_balance_cents"] is not None else None
+        ),
+        closing_balance_cents=(
+            int(row["closing_balance_cents"]) if row["closing_balance_cents"] is not None else None
+        ),
+        balance_source=str(row["balance_source"]),
+        recon_status=str(row["recon_status"]),
+        recon_expected_cents=(
+            int(row["recon_expected_cents"]) if row["recon_expected_cents"] is not None else None
+        ),
+        recon_computed_cents=(
+            int(row["recon_computed_cents"]) if row["recon_computed_cents"] is not None else None
+        ),
+        recon_delta_cents=(
+            int(row["recon_delta_cents"]) if row["recon_delta_cents"] is not None else None
+        ),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_transaction(row: sqlite3.Row) -> TransactionRow:
+    return TransactionRow(
+        tx_id=str(row["tx_id"]),
+        account_id=str(row["account_id"]),
+        statement_id=str(row["statement_id"]),
+        status=str(row["status"]),
+        tx_date=str(row["tx_date"]),
+        post_date=str(row["post_date"]),
+        raw_description=str(row["raw_description"]),
+        normalized_merchant=str(row["normalized_merchant"]),
+        amount_cents=int(row["amount_cents"]),
+        fitid=str(row["fitid"]) if row["fitid"] is not None else None,
+        dedupe_key=str(row["dedupe_key"]),
+        occurrence_index=int(row["occurrence_index"]),
+        category_id=str(row["category_id"]),
+        direction=str(row["direction"]),
+        transfer_status=str(row["transfer_status"]),
+        matched_tx_id=str(row["matched_tx_id"]) if row["matched_tx_id"] is not None else None,
+        categorization_source=str(row["categorization_source"]),
+        needs_review=bool(row["needs_review"]),
+        review_reason=str(row["review_reason"]) if row["review_reason"] is not None else None,
+        is_reimbursable=bool(row["is_reimbursable"]),
+        note=str(row["note"]) if row["note"] is not None else None,
+    )
+
+
+def _row_to_rule(row: sqlite3.Row) -> CategorizationRuleRow:
+    return CategorizationRuleRow(
+        rule_id=str(row["rule_id"]),
+        pattern=str(row["pattern"]),
+        match_type=str(row["match_type"]),
+        category_id=str(row["category_id"]),
+        source=str(row["source"]),
+        priority=int(row["priority"]),
+        hit_count=int(row["hit_count"]),
+        is_active=bool(row["is_active"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+class Repos:
+    """Typed data access layer bound to an active SQLite connection."""
+
+    def __init__(self, conn: sqlite3.Connection, *, clock: Clock | None = None) -> None:
+        self._conn = conn
+        self._clock = clock or SystemClock()
+
+    # -- Categories --
+
+    def list_categories(self, *, active_only: bool = True) -> list[CategoryRow]:
+        sql = "SELECT * FROM categories"
+        if active_only:
+            sql += " WHERE is_active = 1"
+        sql += " ORDER BY sort_order ASC, category_id ASC"
+        return [_row_to_category(r) for r in self._conn.execute(sql).fetchall()]
+
+    def get_category(self, category_id: str) -> CategoryRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM categories WHERE category_id = ?", (category_id,)
+        ).fetchone()
+        return _row_to_category(row) if row is not None else None
+
+    def upsert_category(self, category: CategoryRow) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO categories (
+                category_id, name, parent_id, is_container, group_key, sort_order, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(category_id) DO UPDATE SET
+                name = excluded.name,
+                parent_id = excluded.parent_id,
+                is_container = excluded.is_container,
+                group_key = excluded.group_key,
+                sort_order = excluded.sort_order,
+                is_active = excluded.is_active
+            """,
+            (
+                category.category_id,
+                category.name,
+                category.parent_id,
+                1 if category.is_container else 0,
+                category.group_key,
+                category.sort_order,
+                1 if category.is_active else 0,
+            ),
+        )
+
+    # -- Accounts --
+
+    def create_account(self, account: NewAccount) -> AccountRow:
+        account_id = account.account_id or new_ulid(self._clock)
+        created_at = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO accounts (
+                account_id, display_label, institution_key, account_class,
+                account_type, last4, owner_label, include_in_sts, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                account_id,
+                account.display_label,
+                account.institution_key,
+                account.account_class,
+                account.account_type,
+                account.last4,
+                account.owner_label,
+                1 if account.include_in_sts else 0,
+                created_at,
+            ),
+        )
+        created = self.get_account(account_id)
+        assert created is not None  # noqa: S101
+        return created
+
+    def get_account(self, account_id: str) -> AccountRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM accounts WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        return _row_to_account(row) if row is not None else None
+
+    def list_accounts(self, *, active_only: bool = True) -> list[AccountRow]:
+        sql = "SELECT * FROM accounts"
+        if active_only:
+            sql += " WHERE is_active = 1"
+        sql += " ORDER BY created_at ASC, account_id ASC"
+        return [_row_to_account(r) for r in self._conn.execute(sql).fetchall()]
+
+    def find_account_by_hint(
+        self,
+        institution_key: str,
+        account_type: str,
+        last4: str | None = None,
+    ) -> AccountRow | None:
+        if last4 is not None:
+            row = self._conn.execute(
+                """
+                SELECT * FROM accounts
+                WHERE institution_key = ? AND account_type = ? AND last4 = ? AND is_active = 1
+                LIMIT 1
+                """,
+                (institution_key, account_type, last4),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                """
+                SELECT * FROM accounts
+                WHERE institution_key = ? AND account_type = ? AND last4 IS NULL AND is_active = 1
+                LIMIT 1
+                """,
+                (institution_key, account_type),
+            ).fetchone()
+        return _row_to_account(row) if row is not None else None
+
+    def update_account(
+        self,
+        account_id: str,
+        *,
+        display_label: str | None = None,
+        include_in_sts: bool | None = None,
+        is_active: bool | None = None,
+    ) -> AccountRow | None:
+        existing = self.get_account(account_id)
+        if existing is None:
+            return None
+        self._conn.execute(
+            """
+            UPDATE accounts
+            SET display_label = ?, include_in_sts = ?, is_active = ?
+            WHERE account_id = ?
+            """,
+            (
+                display_label if display_label is not None else existing.display_label,
+                1
+                if (include_in_sts if include_in_sts is not None else existing.include_in_sts)
+                else 0,
+                1 if (is_active if is_active is not None else existing.is_active) else 0,
+                account_id,
+            ),
+        )
+        return self.get_account(account_id)
+
+    # -- Ingestion Log --
+
+    def upsert_ingestion_log(self, entry: NewIngestionLog) -> IngestionLogRow:
+        now_ts = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO ingestion_log (
+                file_sha256, source_name_hint, file_format, parser_id, status,
+                lifecycle, attention_reason, error_code,
+                rows_parsed, rows_inserted, rows_duplicate,
+                first_seen_at, processed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(file_sha256) DO UPDATE SET
+                file_format = COALESCE(excluded.file_format, ingestion_log.file_format),
+                parser_id = COALESCE(excluded.parser_id, ingestion_log.parser_id),
+                status = excluded.status,
+                lifecycle = excluded.lifecycle,
+                attention_reason = excluded.attention_reason,
+                error_code = excluded.error_code,
+                rows_parsed = excluded.rows_parsed,
+                rows_inserted = excluded.rows_inserted,
+                rows_duplicate = excluded.rows_duplicate,
+                processed_at = COALESCE(excluded.processed_at, ingestion_log.processed_at)
+            """,
+            (
+                entry.file_sha256,
+                entry.source_name_hint,
+                entry.file_format,
+                entry.parser_id,
+                entry.status,
+                entry.lifecycle,
+                entry.attention_reason,
+                entry.error_code,
+                entry.rows_parsed,
+                entry.rows_inserted,
+                entry.rows_duplicate,
+                now_ts,
+                entry.processed_at,
+            ),
+        )
+        saved = self.get_ingestion_log(entry.file_sha256)
+        assert saved is not None  # noqa: S101
+        return saved
+
+    def get_ingestion_log(self, file_sha256: str) -> IngestionLogRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM ingestion_log WHERE file_sha256 = ?", (file_sha256,)
+        ).fetchone()
+        return _row_to_ingestion_log(row) if row is not None else None
+
+    def list_ingestion_logs(self, *, status: str | None = None) -> list[IngestionLogRow]:
+        if status is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM ingestion_log WHERE status = ? ORDER BY first_seen_at DESC",
+                (status,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM ingestion_log ORDER BY first_seen_at DESC"
+            ).fetchall()
+        return [_row_to_ingestion_log(r) for r in rows]
+
+    # -- Statement Files --
+
+    def put_statement_file(
+        self, file_sha256: str, media_type: str, content: bytes
+    ) -> StatementFileRow:
+        stored_at = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO statement_files (file_sha256, media_type, content, stored_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(file_sha256) DO UPDATE SET
+                media_type = excluded.media_type,
+                content = excluded.content,
+                stored_at = excluded.stored_at
+            """,
+            (file_sha256, media_type, content, stored_at),
+        )
+        return StatementFileRow(
+            file_sha256=file_sha256,
+            media_type=media_type,
+            content=content,
+            stored_at=stored_at,
+        )
+
+    def get_statement_file(self, file_sha256: str) -> StatementFileRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM statement_files WHERE file_sha256 = ?", (file_sha256,)
+        ).fetchone()
+        if row is None:
+            return None
+        return StatementFileRow(
+            file_sha256=str(row["file_sha256"]),
+            media_type=str(row["media_type"]),
+            content=bytes(row["content"]),
+            stored_at=str(row["stored_at"]),
+        )
+
+    # -- Statements --
+
+    def create_statement(self, stmt: NewStatement) -> StatementRow:
+        statement_id = stmt.statement_id or new_ulid(self._clock)
+        created_at = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO statements (
+                statement_id, account_id, file_sha256, period_start, period_end,
+                opening_balance_cents, closing_balance_cents, balance_source,
+                recon_status, recon_expected_cents, recon_computed_cents,
+                recon_delta_cents, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                statement_id,
+                stmt.account_id,
+                stmt.file_sha256,
+                stmt.period_start,
+                stmt.period_end,
+                stmt.opening_balance_cents,
+                stmt.closing_balance_cents,
+                stmt.balance_source,
+                stmt.recon_status,
+                stmt.recon_expected_cents,
+                stmt.recon_computed_cents,
+                stmt.recon_delta_cents,
+                created_at,
+            ),
+        )
+        created = self.get_statement(statement_id)
+        assert created is not None  # noqa: S101
+        return created
+
+    def get_statement(self, statement_id: str) -> StatementRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM statements WHERE statement_id = ?", (statement_id,)
+        ).fetchone()
+        return _row_to_statement(row) if row is not None else None
+
+    def list_statements(self, *, account_id: str | None = None) -> list[StatementRow]:
+        if account_id is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM statements WHERE account_id = ? ORDER BY period_end DESC",
+                (account_id,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM statements ORDER BY period_end DESC"
+            ).fetchall()
+        return [_row_to_statement(r) for r in rows]
+
+    def update_statement_recon(
+        self,
+        statement_id: str,
+        *,
+        recon_status: str,
+        expected_cents: int | None,
+        computed_cents: int | None,
+        delta_cents: int | None,
+    ) -> StatementRow | None:
+        self._conn.execute(
+            """
+            UPDATE statements
+            SET recon_status = ?, recon_expected_cents = ?,
+                recon_computed_cents = ?, recon_delta_cents = ?
+            WHERE statement_id = ?
+            """,
+            (recon_status, expected_cents, computed_cents, delta_cents, statement_id),
+        )
+        return self.get_statement(statement_id)
+
+    # -- Transactions --
+
+    def insert_transaction(self, tx: NewTransaction) -> tuple[TransactionRow | None, bool]:
+        """Insert a transaction idempotently via UNIQUE(account_id, dedupe_key).
+
+        Returns (row, inserted) where inserted is False when skipped as a duplicate.
+        """
+        tx_id = tx.tx_id or new_ulid(self._clock)
+        cursor = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO transactions (
+                tx_id, account_id, statement_id, status, tx_date, post_date,
+                raw_description, normalized_merchant, amount_cents, fitid,
+                dedupe_key, occurrence_index, category_id, direction,
+                transfer_status, matched_tx_id, categorization_source,
+                needs_review, review_reason, is_reimbursable, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tx_id,
+                tx.account_id,
+                tx.statement_id,
+                tx.status,
+                tx.tx_date,
+                tx.post_date,
+                tx.raw_description,
+                tx.normalized_merchant,
+                tx.amount_cents,
+                tx.fitid,
+                tx.dedupe_key,
+                tx.occurrence_index,
+                tx.category_id,
+                tx.direction,
+                tx.transfer_status,
+                tx.matched_tx_id,
+                tx.categorization_source,
+                1 if tx.needs_review else 0,
+                tx.review_reason,
+                1 if tx.is_reimbursable else 0,
+                tx.note,
+            ),
+        )
+        if cursor.rowcount == 0:
+            return None, False
+        return self.get_transaction(tx_id), True
+
+    def insert_transactions(self, txs: Sequence[NewTransaction]) -> tuple[int, int]:
+        """Bulk insert transactions, returning (inserted_count, duplicate_count)."""
+        inserted = 0
+        duplicates = 0
+        for tx in txs:
+            _, was_inserted = self.insert_transaction(tx)
+            if was_inserted:
+                inserted += 1
+            else:
+                duplicates += 1
+        return inserted, duplicates
+
+    def get_transaction(self, tx_id: str) -> TransactionRow | None:
+        row = self._conn.execute("SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)).fetchone()
+        return _row_to_transaction(row) if row is not None else None
+
+    def list_transactions(
+        self,
+        *,
+        account_id: str | None = None,
+        statement_id: str | None = None,
+        category_id: str | None = None,
+        needs_review: bool | None = None,
+    ) -> list[TransactionRow]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if account_id is not None:
+            clauses.append("account_id = ?")
+            params.append(account_id)
+        if statement_id is not None:
+            clauses.append("statement_id = ?")
+            params.append(statement_id)
+        if category_id is not None:
+            clauses.append("category_id = ?")
+            params.append(category_id)
+        if needs_review is not None:
+            clauses.append("needs_review = ?")
+            params.append(1 if needs_review else 0)
+        sql = "SELECT * FROM transactions"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY post_date DESC, tx_id DESC"
+        return [_row_to_transaction(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    def update_transaction_category(
+        self,
+        tx_id: str,
+        *,
+        category_id: str,
+        source: str,
+        needs_review: bool = False,
+        review_reason: str | None = None,
+    ) -> TransactionRow | None:
+        self._conn.execute(
+            """
+            UPDATE transactions
+            SET category_id = ?, categorization_source = ?,
+                needs_review = ?, review_reason = ?
+            WHERE tx_id = ?
+            """,
+            (category_id, source, 1 if needs_review else 0, review_reason, tx_id),
+        )
+        return self.get_transaction(tx_id)
+
+    # -- Categorization Rules --
+
+    def create_rule(self, rule: NewCategorizationRule) -> CategorizationRuleRow:
+        rule_id = rule.rule_id or new_ulid(self._clock)
+        created_at = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO categorization_rules (
+                rule_id, pattern, match_type, category_id, source, priority,
+                hit_count, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?)
+            """,
+            (
+                rule_id,
+                rule.pattern,
+                rule.match_type,
+                rule.category_id,
+                rule.source,
+                rule.priority,
+                created_at,
+            ),
+        )
+        row = self._conn.execute(
+            "SELECT * FROM categorization_rules WHERE rule_id = ?", (rule_id,)
+        ).fetchone()
+        assert row is not None  # noqa: S101
+        return _row_to_rule(row)
+
+    def list_active_rules(self) -> list[CategorizationRuleRow]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM categorization_rules
+            WHERE is_active = 1
+            ORDER BY priority ASC, created_at ASC
+            """
+        ).fetchall()
+        return [_row_to_rule(r) for r in rows]
+
+    def increment_rule_hit(self, rule_id: str) -> None:
+        self._conn.execute(
+            "UPDATE categorization_rules SET hit_count = hit_count + 1 WHERE rule_id = ?",
+            (rule_id,),
+        )
+
+    def deactivate_rule(self, rule_id: str) -> None:
+        self._conn.execute(
+            "UPDATE categorization_rules SET is_active = 0 WHERE rule_id = ?",
+            (rule_id,),
+        )
+
+    # -- Category Budgets --
+
+    def upsert_budget(
+        self,
+        category_id: str,
+        limit_cents: int,
+        *,
+        period_kind: str = "month",
+    ) -> CategoryBudgetRow:
+        self._conn.execute(
+            """
+            INSERT INTO category_budgets (category_id, period_kind, limit_cents)
+            VALUES (?, ?, ?)
+            ON CONFLICT(category_id, period_kind) DO UPDATE SET
+                limit_cents = excluded.limit_cents
+            """,
+            (category_id, period_kind, limit_cents),
+        )
+        budget = self.get_budget(category_id, period_kind=period_kind)
+        assert budget is not None  # noqa: S101
+        return budget
+
+    def get_budget(
+        self, category_id: str, *, period_kind: str = "month"
+    ) -> CategoryBudgetRow | None:
+        row = self._conn.execute(
+            """
+            SELECT * FROM category_budgets
+            WHERE category_id = ? AND period_kind = ?
+            """,
+            (category_id, period_kind),
+        ).fetchone()
+        if row is None:
+            return None
+        return CategoryBudgetRow(
+            budget_id=int(row["budget_id"]),
+            category_id=str(row["category_id"]),
+            period_kind=str(row["period_kind"]),
+            limit_cents=int(row["limit_cents"]),
+        )
+
+    def list_budgets(self, *, period_kind: str | None = None) -> list[CategoryBudgetRow]:
+        if period_kind is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM category_budgets WHERE period_kind = ? ORDER BY category_id ASC",
+                (period_kind,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM category_budgets ORDER BY category_id ASC"
+            ).fetchall()
+        return [
+            CategoryBudgetRow(
+                budget_id=int(r["budget_id"]),
+                category_id=str(r["category_id"]),
+                period_kind=str(r["period_kind"]),
+                limit_cents=int(r["limit_cents"]),
+            )
+            for r in rows
+        ]
+
+    def delete_budget(self, category_id: str, *, period_kind: str = "month") -> bool:
+        cursor = self._conn.execute(
+            "DELETE FROM category_budgets WHERE category_id = ? AND period_kind = ?",
+            (category_id, period_kind),
+        )
+        return cursor.rowcount > 0
+
+    # -- Audit Events --
+
+    def list_audit_events(self, *, limit: int = 100) -> list[AuditEventRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM audit_events ORDER BY seq ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [
+            AuditEventRow(
+                seq=int(r["seq"]),
+                ts=str(r["ts"]),
+                event_type=str(r["event_type"]),
+                subject_id=str(r["subject_id"]) if r["subject_id"] is not None else None,
+                payload_json=str(r["payload_json"]),
+                prev_hash=str(r["prev_hash"]),
+                entry_hash=str(r["entry_hash"]),
+            )
+            for r in rows
+        ]

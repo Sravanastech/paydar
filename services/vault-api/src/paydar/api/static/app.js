@@ -1,0 +1,1142 @@
+(() => {
+  "use strict";
+
+  const state = {
+    status: null,
+    dashboard: null,
+    review: null,
+    categoryMap: new Map(),
+    activeTab: "cockpit",
+    selectedReviewIndex: 0,
+    privacyBlur: false,
+    unlockMeta: null,
+    scanning: false,
+  };
+
+  const els = {
+    screenLoading: document.getElementById("screen-loading"),
+    screenInit: document.getElementById("screen-init"),
+    screenUnlock: document.getElementById("screen-unlock"),
+    screenMain: document.getElementById("screen-main"),
+
+    initFormPanel: document.getElementById("init-form-panel"),
+    initRecoveryPanel: document.getElementById("init-recovery-panel"),
+    formInit: document.getElementById("form-init"),
+    initPassphrase: document.getElementById("init-passphrase"),
+    initPassphraseConfirm: document.getElementById("init-passphrase-confirm"),
+    initError: document.getElementById("init-error"),
+    btnInitSubmit: document.getElementById("btn-init-submit"),
+    recoveryKeyValue: document.getElementById("recovery-key-value"),
+    btnCopyRecovery: document.getElementById("btn-copy-recovery"),
+    btnRecoveryConfirmed: document.getElementById("btn-recovery-confirmed"),
+
+    formUnlock: document.getElementById("form-unlock"),
+    unlockPassphrase: document.getElementById("unlock-passphrase"),
+    unlockError: document.getElementById("unlock-error"),
+    btnUnlockSubmit: document.getElementById("btn-unlock-submit"),
+    unlockHomePath: document.getElementById("unlock-home-path"),
+
+    navTabs: Array.from(document.querySelectorAll(".nav-tab")),
+    navReviewBadge: document.getElementById("nav-review-badge"),
+    navInboxBadge: document.getElementById("nav-inbox-badge"),
+    btnQuickScan: document.getElementById("btn-quick-scan"),
+    btnPrivacyToggle: document.getElementById("btn-privacy-toggle"),
+    btnLockVault: document.getElementById("btn-lock-vault"),
+    securityBanner: document.getElementById("security-banner"),
+
+    tabCockpit: document.getElementById("tab-cockpit"),
+    tabReview: document.getElementById("tab-review"),
+    tabAccounts: document.getElementById("tab-accounts"),
+
+    heroProvisionalBadge: document.getElementById("hero-provisional-badge"),
+    heroAsOf: document.getElementById("hero-as-of"),
+    heroSafeAmount: document.getElementById("hero-safe-amount"),
+    heroLiquid: document.getElementById("hero-liquid"),
+    heroBills: document.getElementById("hero-bills"),
+    kpiIncome: document.getElementById("kpi-income"),
+    kpiSpend: document.getElementById("kpi-spend"),
+    kpiRecon: document.getElementById("kpi-recon"),
+    kpiReconPill: document.getElementById("kpi-recon-pill"),
+    catTotalCount: document.getElementById("cat-total-count"),
+    categoryChart: document.getElementById("category-chart"),
+    recentTxBody: document.getElementById("recent-tx-body"),
+    btnGotoReview: document.getElementById("btn-goto-review"),
+
+    reviewSubtitle: document.getElementById("review-subtitle"),
+    reviewEmpty: document.getElementById("review-empty"),
+    reviewList: document.getElementById("review-list"),
+    btnReviewBackCockpit: document.getElementById("btn-review-back-cockpit"),
+    btnReviewScan: document.getElementById("btn-review-scan"),
+
+    inboxHomePath: document.getElementById("inbox-home-path"),
+    inboxPendingCount: document.getElementById("inbox-pending-count"),
+    inboxAttentionCount: document.getElementById("inbox-attention-count"),
+    btnScanRetain: document.getElementById("btn-scan-retain"),
+    btnScanAbsorb: document.getElementById("btn-scan-absorb"),
+    scanResultsBox: document.getElementById("scan-results-box"),
+    scanSummaryPills: document.getElementById("scan-summary-pills"),
+    scanOutcomesList: document.getElementById("scan-outcomes-list"),
+
+    formAddAccount: document.getElementById("form-add-account"),
+    accLabel: document.getElementById("acc-label"),
+    accInstitution: document.getElementById("acc-institution"),
+    accType: document.getElementById("acc-type"),
+    accLast4: document.getElementById("acc-last4"),
+    accError: document.getElementById("acc-error"),
+    btnAddAccount: document.getElementById("btn-add-account"),
+    accountsCount: document.getElementById("accounts-count"),
+    accountsTableBody: document.getElementById("accounts-table-body"),
+    statementsPanel: document.getElementById("statements-panel"),
+    statementsCount: document.getElementById("statements-count"),
+    statementsTableBody: document.getElementById("statements-table-body"),
+
+    toastContainer: document.getElementById("toast-container"),
+  };
+
+  /* --------------------------------------------------------------------------
+   * Formatting & Utilities
+   * ------------------------------------------------------------------------ */
+
+  const currencyFormatter = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  function formatCents(cents, options = {}) {
+    const num = Number(cents);
+    if (!Number.isFinite(num)) return "\u2014";
+    const dollars = num / 100;
+    const formatted = currencyFormatter.format(Math.abs(dollars));
+    if (num < 0) return `-${formatted}`;
+    if (options.showPlus && num > 0) return `+${formatted}`;
+    return formatted;
+  }
+
+  function formatTimestamp(isoString) {
+    if (!isoString) return "No statements imported yet";
+    const parsed = new Date(isoString);
+    if (Number.isNaN(parsed.getTime())) return `As of ${isoString}`;
+    return `As of ${parsed.toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    })}`;
+  }
+
+  function formatCategoryLabel(categoryId) {
+    if (!categoryId) return "Uncategorized";
+    const known = state.categoryMap.get(categoryId);
+    if (known && known.name) return known.name;
+    return String(categoryId)
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function formatAccountType(typeStr) {
+    if (!typeStr) return "\u2014";
+    return String(typeStr)
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function createEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function showAlert(el, message) {
+    if (!message) {
+      el.hidden = true;
+      el.textContent = "";
+      return;
+    }
+    el.textContent = message;
+    el.hidden = false;
+  }
+
+  function showToast(message, variant = "default") {
+    const toast = createEl(
+      "div",
+      variant === "default" ? "toast" : `toast toast-${variant}`,
+      message
+    );
+    els.toastContainer.appendChild(toast);
+    window.setTimeout(() => {
+      toast.remove();
+    }, 4200);
+  }
+
+  async function apiFetch(path, options = {}) {
+    const config = {
+      method: options.method || "GET",
+      headers: { Accept: "application/json" },
+    };
+    if (options.body !== undefined) {
+      config.headers["Content-Type"] = "application/json";
+      config.body = JSON.stringify(options.body);
+    }
+
+    const res = await fetch(path, config);
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_err) {
+      data = null;
+    }
+
+    if (!res.ok) {
+      const detail =
+        (data && typeof data.detail === "string" && data.detail) ||
+        `Request failed (${res.status})`;
+      const error = new Error(detail);
+      error.status = res.status;
+      error.data = data;
+      throw error;
+    }
+    return data;
+  }
+
+  /* --------------------------------------------------------------------------
+   * Screen & Privacy State
+   * ------------------------------------------------------------------------ */
+
+  function setActiveScreen(screenName) {
+    els.screenLoading.hidden = screenName !== "loading";
+    els.screenInit.hidden = screenName !== "init";
+    els.screenUnlock.hidden = screenName !== "unlock";
+    els.screenMain.hidden = screenName !== "main";
+
+    if (screenName === "init" && !els.initFormPanel.hidden) {
+      els.initPassphrase.focus();
+    } else if (screenName === "unlock") {
+      els.unlockPassphrase.focus();
+    }
+  }
+
+  function setPrivacyBlur(enabled) {
+    state.privacyBlur = Boolean(enabled);
+    document.body.classList.toggle("privacy-blur", state.privacyBlur);
+    els.btnPrivacyToggle.setAttribute("aria-pressed", String(state.privacyBlur));
+    try {
+      window.sessionStorage.setItem("paydar_privacy_blur", state.privacyBlur ? "1" : "0");
+    } catch (_err) {
+      // Ignore storage errors in restricted contexts
+    }
+  }
+
+  function setActiveTab(tabName) {
+    state.activeTab = tabName;
+    els.tabCockpit.hidden = tabName !== "cockpit";
+    els.tabReview.hidden = tabName !== "review";
+    els.tabAccounts.hidden = tabName !== "accounts";
+
+    for (const btn of els.navTabs) {
+      const active = btn.dataset.tab === tabName;
+      btn.classList.toggle("is-active", active);
+      if (active) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    }
+
+    if (tabName === "review") {
+      renderReviewQueue();
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Data Loading
+   * ------------------------------------------------------------------------ */
+
+  async function refreshStatus() {
+    const status = await apiFetch("/api/status");
+    state.status = status;
+    renderStatusMeta();
+    return status;
+  }
+
+  async function loadUnlockedData() {
+    const [status, dashboard, review] = await Promise.all([
+      apiFetch("/api/status"),
+      apiFetch("/api/dashboard"),
+      apiFetch("/api/review"),
+    ]);
+
+    state.status = status;
+    state.dashboard = dashboard;
+    state.review = review;
+    state.categoryMap = new Map();
+    if (review && Array.isArray(review.categories)) {
+      for (const cat of review.categories) {
+        state.categoryMap.set(cat.category_id, cat);
+      }
+    }
+
+    renderStatusMeta();
+    renderSecurityBanner();
+    renderCockpit();
+    renderReviewQueue();
+    renderAccountsAndStatements();
+  }
+
+  function renderStatusMeta() {
+    const status = state.status;
+    if (!status) return;
+
+    const home = status.paydar_home || "\u2014";
+    els.unlockHomePath.textContent = home;
+    els.inboxHomePath.textContent = home;
+    els.inboxPendingCount.textContent = String(status.inbox_count ?? 0);
+    els.inboxAttentionCount.textContent = String(status.needs_attention_count ?? 0);
+
+    const inboxCount = Number(status.inbox_count || 0);
+    if (inboxCount > 0) {
+      els.navInboxBadge.textContent = String(inboxCount);
+      els.navInboxBadge.hidden = false;
+    } else {
+      els.navInboxBadge.hidden = true;
+    }
+  }
+
+  function renderSecurityBanner() {
+    const meta = state.unlockMeta;
+    if (!meta) {
+      els.securityBanner.hidden = true;
+      return;
+    }
+    const messages = [];
+    if (meta.chain_ok === false) {
+      messages.push("Audit chain integrity check reported an anomaly. Inspect vault logs before trusting totals.");
+    }
+    if (Number(meta.failures_before) > 0) {
+      const n = Number(meta.failures_before);
+      messages.push(`${n} failed unlock attempt${n === 1 ? "" : "s"} recorded before this session.`);
+    }
+
+    if (messages.length > 0) {
+      els.securityBanner.textContent = messages.join(" ");
+      els.securityBanner.className =
+        meta.chain_ok === false
+          ? "alert alert-rose banner-spacer"
+          : "alert alert-amber banner-spacer";
+      els.securityBanner.hidden = false;
+    } else {
+      els.securityBanner.hidden = true;
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Render: Cockpit Tab
+   * ------------------------------------------------------------------------ */
+
+  function renderCockpit() {
+    const d = state.dashboard;
+    if (!d) return;
+
+    // Hero Safe-to-Spend
+    els.heroSafeAmount.textContent = formatCents(d.safe_to_spend_cents);
+    els.heroSafeAmount.classList.toggle("text-rose", Number(d.safe_to_spend_cents) < 0);
+    els.heroLiquid.textContent = formatCents(d.liquid_balance_cents);
+    els.heroBills.textContent = formatCents(d.upcoming_bills_cents);
+    els.heroProvisionalBadge.hidden = !d.provisional;
+    els.heroAsOf.textContent = formatTimestamp(d.as_of);
+
+    // Summary Strip
+    els.kpiIncome.textContent = formatCents(d.income_cents);
+    els.kpiSpend.textContent = formatCents(d.net_spend_cents);
+
+    const statements = Array.isArray(d.statements) ? d.statements : [];
+    const reconciledCount = statements.filter((s) => s.recon_status === "reconciled").length;
+    const mismatchCount = statements.filter((s) => s.recon_status === "mismatch").length;
+
+    els.kpiRecon.textContent = `${reconciledCount} / ${statements.length}`;
+    if (statements.length === 0) {
+      els.kpiReconPill.className = "pill pill-muted";
+      els.kpiReconPill.textContent = "None";
+    } else if (mismatchCount > 0) {
+      els.kpiReconPill.className = "pill pill-rose";
+      els.kpiReconPill.textContent = `${mismatchCount} Mismatch`;
+    } else if (reconciledCount === statements.length) {
+      els.kpiReconPill.className = "pill pill-emerald";
+      els.kpiReconPill.textContent = "All Clear";
+    } else {
+      els.kpiReconPill.className = "pill pill-amber";
+      els.kpiReconPill.textContent = "Pending";
+    }
+
+    // Review badge
+    const reviewCount = Number(
+      state.review && Array.isArray(state.review.items)
+        ? state.review.items.length
+        : d.review_count || 0
+    );
+    if (reviewCount > 0) {
+      els.navReviewBadge.textContent = String(reviewCount);
+      els.navReviewBadge.hidden = false;
+      els.btnGotoReview.textContent = `Review ${reviewCount} flagged`;
+      els.btnGotoReview.hidden = false;
+    } else {
+      els.navReviewBadge.hidden = true;
+      els.btnGotoReview.hidden = true;
+    }
+
+    renderCategoryChart(Array.isArray(d.by_category) ? d.by_category : []);
+    renderRecentTransactions(Array.isArray(d.recent_transactions) ? d.recent_transactions : []);
+  }
+
+  function renderCategoryChart(categories) {
+    clearNode(els.categoryChart);
+
+    const sorted = categories
+      .filter((c) => Number(c.net_spend_cents) > 0)
+      .sort((a, b) => Number(b.net_spend_cents) - Number(a.net_spend_cents));
+
+    els.catTotalCount.textContent = `${sorted.length} ${sorted.length === 1 ? "category" : "categories"}`;
+
+    if (sorted.length === 0) {
+      const empty = createEl("p", "muted-copy", "No categorized spend recorded yet.");
+      els.categoryChart.appendChild(empty);
+      return;
+    }
+
+    const maxSpend = Math.max(...sorted.map((c) => Number(c.net_spend_cents)), 1);
+
+    for (const item of sorted) {
+      const row = createEl("div", "cat-row");
+      const top = createEl("div", "cat-row-top");
+
+      const nameWrap = createEl("div", "cat-name-wrap");
+      nameWrap.appendChild(createEl("span", "cat-name", formatCategoryLabel(item.category_id)));
+      if (item.group_key) {
+        nameWrap.appendChild(createEl("span", "cat-group", item.group_key));
+      }
+
+      const amount = createEl("span", "cat-amount money", formatCents(item.net_spend_cents));
+      top.appendChild(nameWrap);
+      top.appendChild(amount);
+
+      const bar = document.createElement("progress");
+      bar.className = "cat-progress";
+      bar.max = maxSpend;
+      bar.value = Number(item.net_spend_cents);
+      bar.setAttribute("aria-label", `${formatCategoryLabel(item.category_id)} spend`);
+
+      row.appendChild(top);
+      row.appendChild(bar);
+      els.categoryChart.appendChild(row);
+    }
+  }
+
+  function renderRecentTransactions(transactions) {
+    clearNode(els.recentTxBody);
+
+    if (transactions.length === 0) {
+      const tr = document.createElement("tr");
+      const td = createEl("td", "table-empty-cell", "No transactions yet. Drop statements into Inbox/ and scan.");
+      td.colSpan = 4;
+      tr.appendChild(td);
+      els.recentTxBody.appendChild(tr);
+      return;
+    }
+
+    for (const tx of transactions) {
+      const tr = document.createElement("tr");
+
+      // Date
+      tr.appendChild(createEl("td", "mono-subtle", tx.tx_date || "\u2014"));
+
+      // Merchant
+      const merchantTd = document.createElement("td");
+      const primaryName = tx.normalized_merchant || tx.raw_description || "Unknown Merchant";
+      const merchantLine = createEl("div", "tx-merchant", primaryName);
+      if (tx.needs_review) {
+        const dot = createEl("span", "tx-flag-dot");
+        dot.title = "Needs review";
+        merchantLine.appendChild(dot);
+      }
+      merchantTd.appendChild(merchantLine);
+      if (tx.raw_description && tx.normalized_merchant && tx.raw_description !== tx.normalized_merchant) {
+        merchantTd.appendChild(createEl("div", "tx-raw", tx.raw_description));
+      }
+      tr.appendChild(merchantTd);
+
+      // Category
+      const catTd = document.createElement("td");
+      const catClass = tx.needs_review ? "pill pill-amber" : "pill";
+      catTd.appendChild(createEl("span", catClass, formatCategoryLabel(tx.category_id)));
+      tr.appendChild(catTd);
+
+      // Amount
+      const isCredit = tx.direction === "credit" || tx.direction === "inflow";
+      const amtClass = isCredit ? "col-right money text-emerald" : "col-right money";
+      const amtText = formatCents(tx.amount_cents, { showPlus: isCredit });
+      tr.appendChild(createEl("td", amtClass, amtText));
+
+      els.recentTxBody.appendChild(tr);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Render: Review Queue Tab
+   * ------------------------------------------------------------------------ */
+
+  function buildCategorySelect(categories, currentCategoryId) {
+    const select = createEl("select", "review-select");
+    select.setAttribute("aria-label", "Select category");
+
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Choose category\u2026";
+    select.appendChild(placeholder);
+
+    const groups = new Map();
+    for (const cat of categories) {
+      const groupKey = cat.group_key || "other";
+      if (!groups.has(groupKey)) groups.set(groupKey, []);
+      groups.get(groupKey).push(cat);
+    }
+
+    for (const [groupKey, list] of groups.entries()) {
+      const optgroup = document.createElement("optgroup");
+      optgroup.label = formatAccountType(groupKey);
+      for (const cat of list) {
+        const option = document.createElement("option");
+        option.value = cat.category_id;
+        option.textContent = cat.name || formatCategoryLabel(cat.category_id);
+        if (currentCategoryId && cat.category_id === currentCategoryId) {
+          option.selected = true;
+        }
+        optgroup.appendChild(option);
+      }
+      select.appendChild(optgroup);
+    }
+
+    return select;
+  }
+
+  function renderReviewQueue() {
+    clearNode(els.reviewList);
+    const items = (state.review && Array.isArray(state.review.items)) ? state.review.items : [];
+    const categories = (state.review && Array.isArray(state.review.categories)) ? state.review.categories : [];
+
+    if (items.length === 0) {
+      els.reviewEmpty.hidden = false;
+      els.reviewSubtitle.textContent = "All transactions are categorized.";
+      state.selectedReviewIndex = 0;
+      return;
+    }
+
+    els.reviewEmpty.hidden = true;
+    els.reviewSubtitle.textContent = `${items.length} transaction${items.length === 1 ? "" : "s"} awaiting categorization.`;
+    if (state.selectedReviewIndex >= items.length) {
+      state.selectedReviewIndex = items.length - 1;
+    }
+
+    items.forEach((item, index) => {
+      const card = createEl(
+        "article",
+        index === state.selectedReviewIndex ? "review-card is-selected" : "review-card"
+      );
+      card.dataset.index = String(index);
+      card.dataset.txId = item.tx_id;
+
+      // Left column: metadata & merchant
+      const left = document.createElement("div");
+      const metaRow = createEl("div", "review-meta-row");
+      metaRow.appendChild(createEl("span", "mono-subtle", item.tx_date || "\u2014"));
+      if (item.post_date && item.post_date !== item.tx_date) {
+        metaRow.appendChild(createEl("span", "mono-subtle", `Posted ${item.post_date}`));
+      }
+      if (item.account_label) {
+        metaRow.appendChild(createEl("span", "pill", item.account_label));
+      }
+      if (item.review_reason) {
+        metaRow.appendChild(createEl("span", "pill pill-amber", item.review_reason));
+      }
+      left.appendChild(metaRow);
+
+      const merchantName = item.normalized_merchant || item.raw_description || "Unknown Merchant";
+      left.appendChild(createEl("div", "review-merchant", merchantName));
+      if (item.raw_description) {
+        left.appendChild(createEl("div", "review-raw", item.raw_description));
+      }
+
+      // Right column: amount & controls
+      const right = createEl("div", "review-right");
+      right.appendChild(createEl("div", "review-amount money", formatCents(item.amount_cents)));
+
+      const controls = createEl("div", "review-controls");
+      const select = buildCategorySelect(categories, item.category_id);
+
+      const ruleLabel = createEl("label", "checkbox-label");
+      const ruleCheckbox = document.createElement("input");
+      ruleCheckbox.type = "checkbox";
+      ruleCheckbox.checked = true;
+      ruleLabel.appendChild(ruleCheckbox);
+      ruleLabel.appendChild(document.createTextNode("Remember merchant rule"));
+
+      const saveBtn = createEl("button", "btn btn-primary btn-sm", "Save");
+      saveBtn.type = "button";
+
+      const handleSave = async () => {
+        const chosenCategory = select.value;
+        if (!chosenCategory) {
+          showToast("Select a category first.", "amber");
+          select.focus();
+          return;
+        }
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving\u2026";
+        try {
+          const result = await apiFetch(`/api/review/${encodeURIComponent(item.tx_id)}/categorize`, {
+            method: "POST",
+            body: {
+              category_id: chosenCategory,
+              create_rule: ruleCheckbox.checked,
+            },
+          });
+
+          const retro = Number(result.retroactive_count || 0);
+          if (result.rule_created && retro > 0) {
+            showToast(
+              `Categorized + rule learned, updated ${retro} matching transaction${retro === 1 ? "" : "s"}`,
+              "emerald"
+            );
+          } else if (result.rule_created) {
+            showToast("Categorized + merchant rule learned", "emerald");
+          } else {
+            showToast("Transaction categorized", "emerald");
+          }
+
+          await loadUnlockedData();
+        } catch (err) {
+          showToast(err.message || "Failed to save category", "rose");
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save";
+        }
+      };
+
+      saveBtn.addEventListener("click", handleSave);
+      card.addEventListener("click", () => {
+        selectReviewCard(index);
+      });
+
+      controls.appendChild(select);
+      controls.appendChild(ruleLabel);
+      controls.appendChild(saveBtn);
+
+      right.appendChild(controls);
+      card.appendChild(left);
+      card.appendChild(right);
+      els.reviewList.appendChild(card);
+    });
+  }
+
+  function selectReviewCard(index) {
+    const cards = Array.from(els.reviewList.querySelectorAll(".review-card"));
+    if (cards.length === 0) return;
+    const clamped = Math.max(0, Math.min(index, cards.length - 1));
+    state.selectedReviewIndex = clamped;
+    cards.forEach((card, i) => {
+      card.classList.toggle("is-selected", i === clamped);
+    });
+    cards[clamped].scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  /* --------------------------------------------------------------------------
+   * Render: Accounts & Statements Tab
+   * ------------------------------------------------------------------------ */
+
+  function reconPillForStatus(status) {
+    if (status === "reconciled") return { cls: "pill pill-emerald", label: "Reconciled" };
+    if (status === "mismatch") return { cls: "pill pill-rose", label: "Mismatch" };
+    if (status === "pending") return { cls: "pill pill-amber", label: "Pending" };
+    return { cls: "pill pill-muted", label: status ? formatAccountType(status) : "No Statements" };
+  }
+
+  function renderAccountsAndStatements() {
+    const d = state.dashboard;
+    if (!d) return;
+
+    const accounts = Array.isArray(d.accounts) ? d.accounts : [];
+    const statements = Array.isArray(d.statements) ? d.statements : [];
+
+    // Index latest statement by account_id
+    const latestStmtByAccount = new Map();
+    const accountLabelMap = new Map();
+    for (const acc of accounts) {
+      accountLabelMap.set(acc.account_id, acc.display_label);
+    }
+    for (const stmt of statements) {
+      const existing = latestStmtByAccount.get(stmt.account_id);
+      if (!existing || String(stmt.period_end || "") > String(existing.period_end || "")) {
+        latestStmtByAccount.set(stmt.account_id, stmt);
+      }
+    }
+
+    // Accounts Table
+    clearNode(els.accountsTableBody);
+    els.accountsCount.textContent = `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`;
+
+    if (accounts.length === 0) {
+      const tr = document.createElement("tr");
+      const td = createEl("td", "table-empty-cell", "No accounts tracked yet. Add one or scan statements in Inbox/.");
+      td.colSpan = 4;
+      tr.appendChild(td);
+      els.accountsTableBody.appendChild(tr);
+    } else {
+      for (const acc of accounts) {
+        const tr = document.createElement("tr");
+
+        const nameTd = document.createElement("td");
+        nameTd.appendChild(createEl("div", "tx-merchant", acc.display_label));
+        const subParts = [acc.institution_key];
+        if (acc.last4) subParts.push(`\u2022\u2022\u2022\u2022 ${acc.last4}`);
+        nameTd.appendChild(createEl("div", "account-sub mono-subtle", subParts.filter(Boolean).join(" \u00b7 ")));
+        tr.appendChild(nameTd);
+
+        const typeTd = document.createElement("td");
+        typeTd.appendChild(createEl("span", "pill", formatAccountType(acc.account_type || acc.account_class)));
+        tr.appendChild(typeTd);
+
+        const reconTd = document.createElement("td");
+        const latestStmt = latestStmtByAccount.get(acc.account_id);
+        const pillInfo = reconPillForStatus(latestStmt ? latestStmt.recon_status : null);
+        reconTd.appendChild(createEl("span", pillInfo.cls, pillInfo.label));
+        tr.appendChild(reconTd);
+
+        const balClass = Number(acc.balance_cents) < 0 ? "col-right money text-rose" : "col-right money";
+        tr.appendChild(createEl("td", balClass, formatCents(acc.balance_cents)));
+
+        els.accountsTableBody.appendChild(tr);
+      }
+    }
+
+    // Statements Table
+    clearNode(els.statementsTableBody);
+    if (statements.length === 0) {
+      els.statementsPanel.hidden = true;
+      return;
+    }
+
+    els.statementsPanel.hidden = false;
+    els.statementsCount.textContent = `${statements.length} statement${statements.length === 1 ? "" : "s"}`;
+
+    const sortedStmts = [...statements].sort((a, b) =>
+      String(b.period_end || "").localeCompare(String(a.period_end || ""))
+    );
+
+    for (const stmt of sortedStmts) {
+      const tr = document.createElement("tr");
+      const accName = accountLabelMap.get(stmt.account_id) || stmt.account_id;
+      tr.appendChild(createEl("td", "tx-merchant", accName));
+      tr.appendChild(
+        createEl("td", "mono-subtle", `${stmt.period_start || "\u2014"} \u2192 ${stmt.period_end || "\u2014"}`)
+      );
+
+      const statusTd = document.createElement("td");
+      const pillInfo = reconPillForStatus(stmt.recon_status);
+      statusTd.appendChild(createEl("span", pillInfo.cls, pillInfo.label));
+      tr.appendChild(statusTd);
+
+      const delta = Number(stmt.recon_delta_cents || 0);
+      const deltaClass = delta !== 0 ? "col-right money text-rose" : "col-right money text-muted";
+      tr.appendChild(createEl("td", deltaClass, formatCents(delta)));
+
+      els.statementsTableBody.appendChild(tr);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Inbox Scanning
+   * ------------------------------------------------------------------------ */
+
+  function renderScanResults(result) {
+    els.scanResultsBox.hidden = false;
+    clearNode(els.scanSummaryPills);
+    clearNode(els.scanOutcomesList);
+
+    els.scanSummaryPills.appendChild(
+      createEl("span", "pill", `Processed: ${result.processed ?? 0}`)
+    );
+    els.scanSummaryPills.appendChild(
+      createEl("span", "pill pill-emerald", `Imported: ${result.imported ?? 0}`)
+    );
+    const attn = Number(result.needs_attention ?? 0);
+    els.scanSummaryPills.appendChild(
+      createEl("span", attn > 0 ? "pill pill-amber" : "pill pill-muted", `Needs Attention: ${attn}`)
+    );
+
+    const outcomes = Array.isArray(result.outcomes) ? result.outcomes : [];
+    if (outcomes.length === 0) {
+      els.scanOutcomesList.appendChild(
+        createEl("li", "scan-outcome-item text-muted", "No new files found in Inbox/.")
+      );
+      return;
+    }
+
+    for (const item of outcomes) {
+      const li = createEl("li", "scan-outcome-item");
+      const name =
+        (typeof item === "string" && item) ||
+        item.filename ||
+        item.file ||
+        item.path ||
+        item.statement_id ||
+        "Inbox item";
+      li.appendChild(createEl("span", "scan-outcome-name", name));
+
+      const statusText =
+        (typeof item === "object" && (item.status || item.outcome || item.reason || item.message)) ||
+        "processed";
+      const lower = String(statusText).toLowerCase();
+      let pillClass = "pill";
+      if (lower.includes("import") || lower.includes("ok") || lower.includes("reconcil")) {
+        pillClass = "pill pill-emerald";
+      } else if (lower.includes("error") || lower.includes("fail") || lower.includes("mismatch")) {
+        pillClass = "pill pill-rose";
+      } else if (lower.includes("attention") || lower.includes("skip") || lower.includes("dup")) {
+        pillClass = "pill pill-amber";
+      }
+      li.appendChild(createEl("span", pillClass, String(statusText)));
+      els.scanOutcomesList.appendChild(li);
+    }
+  }
+
+  async function runInboxScan(mode) {
+    if (state.scanning) return;
+    state.scanning = true;
+    els.btnQuickScan.disabled = true;
+    els.btnScanRetain.disabled = true;
+    els.btnScanAbsorb.disabled = true;
+    els.btnQuickScan.textContent = "Scanning\u2026";
+
+    try {
+      const result = await apiFetch("/api/inbox/scan", {
+        method: "POST",
+        body: { mode, auto_create_accounts: true },
+      });
+
+      renderScanResults(result);
+      await loadUnlockedData();
+
+      const imported = Number(result.imported || 0);
+      const attn = Number(result.needs_attention || 0);
+      if (imported > 0) {
+        showToast(
+          `Scan complete (${mode}): imported ${imported} file${imported === 1 ? "" : "s"}${attn > 0 ? `, ${attn} need attention` : ""}.`,
+          attn > 0 ? "amber" : "emerald"
+        );
+      } else if (attn > 0) {
+        showToast(`Scan complete (${mode}): ${attn} file${attn === 1 ? "" : "s"} moved to Needs Attention.`, "amber");
+      } else {
+        showToast(`Inbox scanned (${mode}): no new files to import.`);
+      }
+    } catch (err) {
+      showToast(err.message || "Inbox scan failed", "rose");
+    } finally {
+      state.scanning = false;
+      els.btnQuickScan.disabled = false;
+      els.btnScanRetain.disabled = false;
+      els.btnScanAbsorb.disabled = false;
+      els.btnQuickScan.textContent = "Scan Inbox";
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Auth Flows: Init, Unlock, Lock
+   * ------------------------------------------------------------------------ */
+
+  async function handleInitSubmit(event) {
+    event.preventDefault();
+    showAlert(els.initError, "");
+
+    const passphrase = els.initPassphrase.value;
+    const confirm = els.initPassphraseConfirm.value;
+
+    if (!passphrase) {
+      showAlert(els.initError, "Enter a master passphrase.");
+      return;
+    }
+    if (passphrase !== confirm) {
+      showAlert(els.initError, "Passphrases do not match.");
+      return;
+    }
+
+    els.btnInitSubmit.disabled = true;
+    els.btnInitSubmit.textContent = "Initializing Vault\u2026";
+
+    try {
+      const result = await apiFetch("/api/init", {
+        method: "POST",
+        body: { passphrase },
+      });
+
+      els.initPassphrase.value = "";
+      els.initPassphraseConfirm.value = "";
+      els.recoveryKeyValue.textContent = result.recovery_key || "";
+      els.initFormPanel.hidden = true;
+      els.initRecoveryPanel.hidden = false;
+    } catch (err) {
+      showAlert(els.initError, err.message || "Could not initialize vault.");
+    } finally {
+      els.btnInitSubmit.disabled = false;
+      els.btnInitSubmit.textContent = "Create Encrypted Vault";
+    }
+  }
+
+  async function handleUnlockSubmit(event) {
+    event.preventDefault();
+    showAlert(els.unlockError, "");
+
+    const passphrase = els.unlockPassphrase.value;
+    if (!passphrase) {
+      showAlert(els.unlockError, "Enter your passphrase.");
+      return;
+    }
+
+    els.btnUnlockSubmit.disabled = true;
+    els.btnUnlockSubmit.textContent = "Decrypting\u2026";
+
+    try {
+      const result = await apiFetch("/api/unlock", {
+        method: "POST",
+        body: { passphrase },
+      });
+      els.unlockPassphrase.value = "";
+      state.unlockMeta = {
+        chain_ok: result.chain_ok,
+        failures_before: result.failures_before,
+      };
+      await loadUnlockedData();
+      setActiveScreen("main");
+      setActiveTab("cockpit");
+    } catch (err) {
+      const prefix = err.status === 429 ? "Too many attempts: " : "";
+      showAlert(els.unlockError, `${prefix}${err.message || "Incorrect passphrase."}`);
+      els.unlockPassphrase.select();
+    } finally {
+      els.btnUnlockSubmit.disabled = false;
+      els.btnUnlockSubmit.textContent = "Unlock Vault";
+    }
+  }
+
+  async function handleLockVault() {
+    try {
+      await apiFetch("/api/lock", { method: "POST" });
+    } catch (_err) {
+      // Proceed to lock UI regardless
+    }
+
+    state.dashboard = null;
+    state.review = null;
+    state.unlockMeta = null;
+    state.categoryMap.clear();
+    clearNode(els.categoryChart);
+    clearNode(els.recentTxBody);
+    clearNode(els.reviewList);
+    clearNode(els.accountsTableBody);
+    clearNode(els.statementsTableBody);
+    els.heroSafeAmount.textContent = "\u2014";
+    els.heroLiquid.textContent = "\u2014";
+    els.heroBills.textContent = "\u2014";
+    els.kpiIncome.textContent = "\u2014";
+    els.kpiSpend.textContent = "\u2014";
+    els.scanResultsBox.hidden = true;
+
+    await refreshStatus().catch(() => {});
+    setActiveScreen("unlock");
+    showToast("Vault locked.");
+  }
+
+  async function handleAddAccount(event) {
+    event.preventDefault();
+    showAlert(els.accError, "");
+
+    const displayLabel = els.accLabel.value.trim();
+    const institutionKey = els.accInstitution.value.trim();
+    const accountType = els.accType.value;
+    const rawLast4 = els.accLast4.value.trim();
+
+    if (!displayLabel || !institutionKey) {
+      showAlert(els.accError, "Display label and institution key are required.");
+      return;
+    }
+    if (rawLast4 && !/^\d{4}$/.test(rawLast4)) {
+      showAlert(els.accError, "Last 4 must be exactly 4 digits.");
+      return;
+    }
+
+    els.btnAddAccount.disabled = true;
+    els.btnAddAccount.textContent = "Adding\u2026";
+
+    try {
+      await apiFetch("/api/accounts", {
+        method: "POST",
+        body: {
+          display_label: displayLabel,
+          institution_key: institutionKey,
+          account_type: accountType,
+          last4: rawLast4 || null,
+        },
+      });
+
+      els.formAddAccount.reset();
+      await loadUnlockedData();
+      showToast(`Account "${displayLabel}" added.`, "emerald");
+    } catch (err) {
+      showAlert(els.accError, err.message || "Could not create account.");
+    } finally {
+      els.btnAddAccount.disabled = false;
+      els.btnAddAccount.textContent = "Add Account";
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Keyboard Shortcuts
+   * ------------------------------------------------------------------------ */
+
+  function isEditableTarget(target) {
+    if (!target) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  }
+
+  function handleKeyDown(event) {
+    if (els.screenMain.hidden) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    const key = event.key;
+
+    // Global Privacy Blur toggle with 'P'
+    if ((key === "p" || key === "P") && !isEditableTarget(event.target)) {
+      event.preventDefault();
+      setPrivacyBlur(!state.privacyBlur);
+      return;
+    }
+
+    // Review Queue shortcuts
+    if (state.activeTab === "review" && !isEditableTarget(event.target)) {
+      const cards = Array.from(els.reviewList.querySelectorAll(".review-card"));
+      if (cards.length === 0) return;
+
+      if (key === "j" || key === "J" || key === "ArrowDown") {
+        event.preventDefault();
+        selectReviewCard(state.selectedReviewIndex + 1);
+      } else if (key === "k" || key === "K" || key === "ArrowUp") {
+        event.preventDefault();
+        selectReviewCard(state.selectedReviewIndex - 1);
+      } else if (key === "r" || key === "R") {
+        event.preventDefault();
+        const card = cards[state.selectedReviewIndex];
+        const cb = card && card.querySelector('input[type="checkbox"]');
+        if (cb) cb.checked = !cb.checked;
+      } else if (key === "Enter") {
+        event.preventDefault();
+        const card = cards[state.selectedReviewIndex];
+        const saveBtn = card && card.querySelector("button.btn-primary");
+        if (saveBtn && !saveBtn.disabled) saveBtn.click();
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Event Wiring & Boot
+   * ------------------------------------------------------------------------ */
+
+  function bindEvents() {
+    els.formInit.addEventListener("submit", handleInitSubmit);
+    els.formUnlock.addEventListener("submit", handleUnlockSubmit);
+    els.formAddAccount.addEventListener("submit", handleAddAccount);
+
+    els.btnCopyRecovery.addEventListener("click", async () => {
+      const key = els.recoveryKeyValue.textContent || "";
+      if (!key) return;
+      try {
+        await navigator.clipboard.writeText(key);
+        els.btnCopyRecovery.textContent = "Copied";
+        window.setTimeout(() => {
+          els.btnCopyRecovery.textContent = "Copy Key";
+        }, 2000);
+      } catch (_err) {
+        showToast("Select and copy the recovery key manually.", "amber");
+      }
+    });
+
+    els.btnRecoveryConfirmed.addEventListener("click", async () => {
+      els.recoveryKeyValue.textContent = "";
+      els.initRecoveryPanel.hidden = true;
+      els.initFormPanel.hidden = false;
+      const status = await refreshStatus().catch(() => null);
+      if (status && status.unlocked) {
+        await loadUnlockedData();
+        setActiveScreen("main");
+      } else {
+        setActiveScreen("unlock");
+      }
+    });
+
+    for (const btn of els.navTabs) {
+      btn.addEventListener("click", () => {
+        setActiveTab(btn.dataset.tab);
+      });
+    }
+
+    els.btnGotoReview.addEventListener("click", () => setActiveTab("review"));
+    els.btnReviewBackCockpit.addEventListener("click", () => setActiveTab("cockpit"));
+    els.btnReviewScan.addEventListener("click", () => runInboxScan("retain"));
+    els.btnQuickScan.addEventListener("click", () => runInboxScan("retain"));
+    els.btnScanRetain.addEventListener("click", () => runInboxScan("retain"));
+    els.btnScanAbsorb.addEventListener("click", () => runInboxScan("absorb"));
+
+    els.btnPrivacyToggle.addEventListener("click", () => setPrivacyBlur(!state.privacyBlur));
+    els.btnLockVault.addEventListener("click", handleLockVault);
+
+    document.addEventListener("keydown", handleKeyDown);
+  }
+
+  async function boot() {
+    bindEvents();
+
+    try {
+      const savedPrivacy = window.sessionStorage.getItem("paydar_privacy_blur");
+      if (savedPrivacy === "1") setPrivacyBlur(true);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+
+    setActiveScreen("loading");
+    try {
+      const status = await refreshStatus();
+      if (!status.initialized) {
+        setActiveScreen("init");
+      } else if (!status.unlocked) {
+        setActiveScreen("unlock");
+      } else {
+        await loadUnlockedData();
+        setActiveScreen("main");
+        setActiveTab("cockpit");
+      }
+    } catch (err) {
+      showToast(err.message || "Unable to reach local Paydar server.", "rose");
+      setActiveScreen("unlock");
+      showAlert(els.unlockError, "Unable to reach local Paydar server on 127.0.0.1.");
+    }
+  }
+
+  boot();
+})();

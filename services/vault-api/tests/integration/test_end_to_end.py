@@ -1,0 +1,439 @@
+"""End-to-end integration tests for Paydar importer, categorization, insights, CLI, and HTTP API."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from paydar.api.cli import main as cli_main
+from paydar.api.http import create_app
+from paydar.categorize.rules import apply_correction_and_learn, categorize_description
+from paydar.crypto.envelope import KdfParams
+from paydar.ingest.importer import scan_and_import_inbox
+from paydar.insights.safe_to_spend import compute_dashboard_insights
+from paydar.store.repos import NewAccount, NewTransaction, Repos
+from paydar.store.vault import Vault
+from paydar_contracts.folder import PaydarPaths
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+SYNTHETIC_DIR = REPO_ROOT / "fixtures" / "synthetic"
+PROFILES_DIR = REPO_ROOT / "services" / "parser" / "profiles"
+
+
+def _copy_clean_synthetic_fixtures(dest_inbox: Path) -> list[Path]:
+    copied: list[Path] = []
+    for rel in (
+        "synthbank/checking/2026-07.ofx",
+        "synthbank/checking/2026-08.ofx",
+        "synthbank/checking/2026-09.ofx",
+        "synthbank/checking/2026-08-15_2026-09-14-overlap.ofx",
+        "synthbank/checking/2026-07.csv",
+        "synthcard/credit_card/2026-07.ofx",
+        "synthcard/credit_card/2026-08.ofx",
+        "synthcard/credit_card/2026-09.ofx",
+    ):
+        src = SYNTHETIC_DIR / rel
+        target = dest_inbox / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, target)
+        copied.append(target)
+    return copied
+
+
+def test_full_importer_reconcile_dedupe_insights_and_learning(tmp_path: Path) -> None:  # noqa: PLR0915
+    """Verify full pipeline on synthetic fixtures: reconciliation, idempotency, insights, learning."""
+    paths = PaydarPaths(tmp_path / "paydar_home")
+    vault, _recovery_key = Vault.init_new(paths, "test-passphrase-123!", kdf=KdfParams.TEST)
+    vault.unlock("test-passphrase-123!")
+
+    try:
+        with vault.write() as conn:
+            repos = Repos(conn)
+            checking = repos.create_account(
+                NewAccount(
+                    display_label="SynthBank Checking",
+                    institution_key="synthbank",
+                    account_class="asset",
+                    account_type="checking",
+                    last4="6789",
+                    include_in_sts=True,
+                )
+            )
+            card = repos.create_account(
+                NewAccount(
+                    display_label="SynthCard Visa",
+                    institution_key="synthcard",
+                    account_class="liability",
+                    account_type="credit_card",
+                    last4="1111",
+                    include_in_sts=False,
+                )
+            )
+
+        _copy_clean_synthetic_fixtures(paths.inbox)
+
+        def _categorizer(merchant: str, raw_desc: str) -> tuple[str, str, bool]:
+            cat_id, src, needs_review, _ = categorize_description(raw_desc, merchant, ())
+            return cat_id, src, needs_review
+
+        outcomes = scan_and_import_inbox(
+            vault,
+            paths,
+            profiles_dir=PROFILES_DIR,
+            mode="retain",
+            categorizer=_categorizer,
+        )
+        assert len(outcomes) == 8
+        assert all(o.status == "imported" for o in outcomes)
+
+        total_inserted = sum(o.rows_inserted for o in outcomes)
+        assert total_inserted > 0
+
+        # Overlap OFX and CSV should have detected duplicates
+        total_dups = sum(o.rows_duplicate for o in outcomes)
+        assert total_dups > 0
+
+        # Re-importing the same inbox must be 100% idempotent (zero new rows)
+        reimport_outcomes = scan_and_import_inbox(
+            vault,
+            paths,
+            profiles_dir=PROFILES_DIR,
+            mode="retain",
+            categorizer=_categorizer,
+        )
+        assert reimport_outcomes == []
+
+        with vault.read() as conn:
+            repos = Repos(conn)
+            stmts = repos.list_statements()
+            txs = repos.list_transactions()
+            checking_stmts = repos.list_statements(account_id=checking.account_id)
+            card_stmts = repos.list_statements(account_id=card.account_id)
+
+        assert len(stmts) == 8
+        assert len(txs) == total_inserted
+        assert any(s.recon_status == "reconciled" for s in checking_stmts)
+        assert any(s.recon_status == "reconciled" for s in card_stmts)
+        assert all(s.recon_status != "mismatch" for s in stmts)
+
+        # Transfers between checking autopay and credit card payment should be matched
+        matched_transfers = [t for t in txs if t.transfer_status == "matched"]
+        assert len(matched_transfers) >= 2
+
+        # Safe-to-Spend insights report
+        report = compute_dashboard_insights(vault)
+        assert report.liquid_balance_cents > 0
+        assert report.safe_to_spend_cents >= 0
+        assert report.safe_to_spend_cents <= report.liquid_balance_cents
+        assert report.provisional is False
+        assert report.income_cents > 0
+        assert report.net_spend_cents > 0
+        assert len(report.by_category) > 0
+        assert len(report.account_balances) == 2
+
+        # Test rule learning + retroactive recategorization on two uncategorized transactions
+        with vault.write() as conn:
+            repos = Repos(conn)
+            stmt_id = checking_stmts[0].statement_id
+            tx1, _ = repos.insert_transaction(
+                NewTransaction(
+                    account_id=checking.account_id,
+                    statement_id=stmt_id,
+                    tx_date="2026-09-10",
+                    post_date="2026-09-10",
+                    raw_description="ACME ROASTERS COFFEE #1",
+                    normalized_merchant="ACME ROASTERS COFFEE",
+                    amount_cents=-650,
+                    dedupe_key="test:acme-roasters-1",
+                    direction="outflow",
+                    category_id="uncategorized",
+                    categorization_source="uncategorized",
+                    needs_review=True,
+                )
+            )
+            tx2, _ = repos.insert_transaction(
+                NewTransaction(
+                    account_id=checking.account_id,
+                    statement_id=stmt_id,
+                    tx_date="2026-09-12",
+                    post_date="2026-09-12",
+                    raw_description="ACME ROASTERS COFFEE #2",
+                    normalized_merchant="ACME ROASTERS COFFEE",
+                    amount_cents=-725,
+                    dedupe_key="test:acme-roasters-2",
+                    direction="outflow",
+                    category_id="uncategorized",
+                    categorization_source="uncategorized",
+                    needs_review=True,
+                )
+            )
+            assert tx1 is not None and tx2 is not None
+
+        rule_created, retro_count = apply_correction_and_learn(
+            vault,
+            tx1.tx_id,
+            "restaurants_dining",
+            create_rule=True,
+        )
+        assert rule_created is True
+        assert retro_count == 1
+
+        with vault.read() as conn:
+            repos = Repos(conn)
+            updated1 = repos.get_transaction(tx1.tx_id)
+            updated2 = repos.get_transaction(tx2.tx_id)
+            rules = repos.list_active_rules()
+
+        assert updated1 is not None and updated1.category_id == "restaurants_dining"
+        assert updated1.needs_review is False
+        assert updated2 is not None and updated2.category_id == "restaurants_dining"
+        assert updated2.needs_review is False
+        assert len(rules) == 1
+
+        # Verify subsequent categorization uses the learned user rule
+        cat_id, src, review, _ = categorize_description(
+            "ACME ROASTERS COFFEE #3", "ACME ROASTERS COFFEE", rules
+        )
+        assert (cat_id, src, review) == ("restaurants_dining", "rule", False)
+    finally:
+        vault.lock()
+
+
+def test_absorb_mode_archives_and_routes_needs_attention(tmp_path: Path) -> None:
+    """Absorb mode verifies sha256 before unlinking valid files and moves bad files with content-free README."""
+    paths = PaydarPaths(tmp_path / "absorb_home")
+    vault, _ = Vault.init_new(paths, "absorb-pass-123!", kdf=KdfParams.TEST)
+    vault.unlock("absorb-pass-123!")
+
+    try:
+        valid_src = SYNTHETIC_DIR / "synthbank/checking/2026-07.ofx"
+        valid_dst = paths.inbox / "2026-07.ofx"
+        shutil.copy2(valid_src, valid_dst)
+        valid_sha = hashlib.sha256(valid_dst.read_bytes()).hexdigest()
+
+        bad_dst = paths.inbox / "mystery.bin"
+        bad_dst.write_bytes(b"\x00\x01\x02not-a-statement-12345")
+
+        outcomes = scan_and_import_inbox(
+            vault,
+            paths,
+            profiles_dir=PROFILES_DIR,
+            mode="absorb",
+            auto_create_accounts=True,
+        )
+        assert len(outcomes) == 2
+
+        # Valid file was archived in DB and removed from Inbox
+        assert not valid_dst.exists()
+        with vault.read() as conn:
+            archived = Repos(conn).get_statement_file(valid_sha)
+        assert archived is not None
+        assert hashlib.sha256(archived.content).hexdigest() == valid_sha
+
+        # Bad file was moved to Needs Attention with a digit-free README
+        assert not bad_dst.exists()
+        moved = paths.needs_attention / "mystery.bin"
+        readme = paths.needs_attention / "mystery.bin.README.txt"
+        assert moved.exists()
+        assert readme.exists()
+        readme_text = readme.read_text(encoding="utf-8")
+        assert re.search(r"\d", readme_text) is None
+    finally:
+        vault.lock()
+
+
+def test_cli_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exercise CLI init, accounts add/list, import, report (redacted & shown), and serve host guard."""
+    home = tmp_path / "cli_home"
+    monkeypatch.setenv("PAYDAR_PASSPHRASE", "cli-test-secret!")
+
+    assert cli_main(["init", "--home", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert "Recovery key" in out
+
+    assert (
+        cli_main(
+            [
+                "accounts",
+                "add",
+                "--home",
+                str(home),
+                "--institution",
+                "synthbank",
+                "--type",
+                "checking",
+                "--last4",
+                "6789",
+                "--label",
+                "Main Checking",
+            ]
+        )
+        == 0
+    )
+    assert cli_main(["accounts", "list", "--home", str(home)]) == 0
+    assert "Main Checking" in capsys.readouterr().out
+
+    paths = PaydarPaths(home)
+    shutil.copy2(SYNTHETIC_DIR / "synthbank/checking/2026-07.ofx", paths.inbox / "2026-07.ofx")
+
+    assert (
+        cli_main(
+            [
+                "import",
+                "--home",
+                str(home),
+                "--mode",
+                "retain",
+                "--profiles-dir",
+                str(PROFILES_DIR),
+            ]
+        )
+        == 0
+    )
+    assert "Processed 1 file(s)" in capsys.readouterr().out
+
+    # Report without --show-amounts redacts dollar figures
+    assert cli_main(["report", "--home", str(home)]) == 0
+    redacted_out = capsys.readouterr().out
+    assert "$***" in redacted_out
+
+    # Report with --show-amounts shows formatted dollars
+    assert cli_main(["report", "--home", str(home), "--show-amounts"]) == 0
+    full_out = capsys.readouterr().out
+    assert "$9,501.03" in full_out
+
+    # Serve refuses non-loopback host
+    assert cli_main(["serve", "--home", str(home), "--host", "0.0.0.0"]) == 2  # noqa: S104
+    assert "non-loopback" in capsys.readouterr().err
+
+
+def test_fastapi_http_end_to_end(tmp_path: Path) -> None:  # noqa: PLR0915
+    """Exercise the complete FastAPI lifecycle via TestClient."""
+    paths = PaydarPaths(tmp_path / "http_home")
+    app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
+    client = TestClient(app)
+
+    # 1. Status before init
+    r_status = client.get("/api/status")
+    assert r_status.status_code == 200
+    assert r_status.json() == {"initialized": False, "unlocked": False, "inbox_count": 0}
+    assert r_status.headers["cache-control"] == "no-store"
+    assert r_status.headers["x-content-type-options"] == "nosniff"
+    assert "default-src 'self'" in r_status.headers["content-security-policy"]
+
+    # Dashboard while locked/uninitialized -> 423
+    assert client.get("/api/dashboard").status_code == 423
+
+    # 2. Init vault
+    r_init = client.post("/api/init", json={"passphrase": "http-vault-pass!"})
+    assert r_init.status_code == 200
+    init_data = r_init.json()
+    assert init_data["initialized"] is True
+    assert len(init_data["recovery_key"]) >= 16
+
+    # 3. Unlock (wrong passphrase -> 401, right passphrase -> 200)
+    assert client.post("/api/unlock", json={"passphrase": "wrong-pass"}).status_code == 401
+    r_unlock = client.post("/api/unlock", json={"passphrase": "http-vault-pass!"})
+    assert r_unlock.status_code == 200
+    assert r_unlock.json()["unlocked"] is True
+
+    # 4. Create accounts
+    r_acct1 = client.post(
+        "/api/accounts",
+        json={
+            "display_label": "SynthBank Checking",
+            "institution_key": "synthbank",
+            "account_type": "checking",
+            "last4": "6789",
+        },
+    )
+    assert r_acct1.status_code == 200
+    acct_id = r_acct1.json()["account_id"]
+
+    r_acct2 = client.post(
+        "/api/accounts",
+        json={
+            "display_label": "SynthCard Visa",
+            "institution_key": "synthcard",
+            "account_type": "credit_card",
+            "last4": "1111",
+        },
+    )
+    assert r_acct2.status_code == 200
+
+    # 5. Drop synthetic statements into Inbox and scan
+    shutil.copy2(SYNTHETIC_DIR / "synthbank/checking/2026-07.ofx", paths.inbox / "ck-2026-07.ofx")
+    shutil.copy2(
+        SYNTHETIC_DIR / "synthcard/credit_card/2026-07.ofx", paths.inbox / "cc-2026-07.ofx"
+    )
+
+    r_scan = client.post(
+        "/api/inbox/scan",
+        json={"mode": "retain", "auto_create_accounts": False},
+    )
+    assert r_scan.status_code == 200
+    scan_data = r_scan.json()
+    assert scan_data["files_processed"] == 2
+    assert scan_data["rows_inserted"] > 0
+
+    # 6. Dashboard reflects imported balances & spending
+    r_dash = client.get("/api/dashboard")
+    assert r_dash.status_code == 200
+    dash = r_dash.json()
+    assert dash["liquid_balance_cents"] == 950103
+    assert dash["safe_to_spend_cents"] >= 0
+    assert dash["income_cents"] == 750000
+    assert len(dash["account_balances"]) == 2
+    assert len(dash["by_category"]) > 0
+
+    # Seed one uncategorized transaction via a small valid OFX file
+    unknown_ofx = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD</CURDEF>"
+        "<BANKACCTFROM><ACCTID>000123456789</ACCTID><ACCTTYPE>CHECKING</ACCTTYPE></BANKACCTFROM>"
+        "<BANKTRANLIST><DTSTART>20260729</DTSTART><DTEND>20260731</DTEND>"
+        "<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20260729</DTPOSTED>"
+        "<TRNAMT>-42.50</TRNAMT><FITID>CK-UNKNOWN-001</FITID>"
+        "<NAME>MYSTERY ARTISAN WORKSHOP</NAME></STMTTRN>"
+        "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>\n"
+    )
+    (paths.inbox / "unknown_merchant.ofx").write_text(unknown_ofx, encoding="utf-8")
+    r_scan2 = client.post(
+        "/api/inbox/scan",
+        json={"mode": "retain", "auto_create_accounts": False},
+    )
+    assert r_scan2.status_code == 200
+    assert r_scan2.json()["rows_inserted"] == 1
+
+    # 7. Review queue & categorize
+    r_review = client.get("/api/review")
+    assert r_review.status_code == 200
+    review_data = r_review.json()
+    assert review_data["count"] >= 1
+    target_tx_id = review_data["items"][0]["tx_id"]
+
+    r_cat = client.post(
+        f"/api/review/{target_tx_id}/categorize",
+        json={"category_id": "shopping_lifestyle", "create_rule": True},
+    )
+    assert r_cat.status_code == 200
+    assert r_cat.json()["category_id"] == "shopping_lifestyle"
+    assert r_cat.json()["rule_created"] is True
+
+    # Review queue no longer contains that transaction
+    r_review_after = client.get("/api/review")
+    assert all(item["tx_id"] != target_tx_id for item in r_review_after.json()["items"])
+
+    # 8. Lock vault -> /api/dashboard returns 423
+    r_lock = client.post("/api/lock")
+    assert r_lock.status_code == 200
+    assert r_lock.json()["unlocked"] is False
+    assert client.get("/api/dashboard").status_code == 423
+    assert client.get("/api/review").status_code == 423
+    _ = acct_id

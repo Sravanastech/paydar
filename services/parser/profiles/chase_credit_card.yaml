@@ -1,0 +1,19 @@
+profile_id: chase_credit_card
+institution_key: chase
+account_type: credit_card
+header_columns:
+  - Transaction Date
+  - Post Date
+  - Description
+  - Category
+  - Type
+  - Amount
+  - Memo
+date_column: Transaction Date
+post_date_column: Post Date
+description_column: Description
+amount_column: Amount
+date_format: "%m/%d/%Y"
+sign_convention: negate
+balance_sign: as_is
+row_order: newest_first

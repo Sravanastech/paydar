@@ -1,0 +1,17 @@
+profile_id: synthcard_credit_card
+institution_key: synthcard
+account_type: credit_card
+header_columns:
+  - Date
+  - Description
+  - Amount
+  - Balance
+date_column: Date
+description_column: Description
+amount_column: Amount
+balance_column: Balance
+date_format: "%m/%d/%Y"
+sign_convention: negate
+balance_sign: negate
+row_order: oldest_first
+filename_pattern: synthcard

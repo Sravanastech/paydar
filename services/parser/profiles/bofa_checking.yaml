@@ -1,0 +1,16 @@
+profile_id: bofa_checking
+institution_key: bofa
+account_type: checking
+header_columns:
+  - Date
+  - Description
+  - Amount
+  - Running Bal.
+date_column: Date
+description_column: Description
+amount_column: Amount
+balance_column: Running Bal.
+date_format: "%m/%d/%Y"
+sign_convention: as_is
+balance_sign: as_is
+row_order: oldest_first
