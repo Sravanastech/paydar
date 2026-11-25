@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import os
 import secrets
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -17,6 +18,15 @@ from paydar_contracts.parse import AccountType, InboxMode
 from pydantic import BaseModel, ConfigDict, Field
 
 from paydar.advisor.engine import compute_financial_health
+from paydar.advisor.planner import (
+    DebtInput,
+    answer_local_question,
+    compare_debt_strategies,
+    compute_net_worth,
+    compute_subscriptions_audit,
+    get_budgets_report,
+    upsert_budget,
+)
 from paydar.advisor.privacy import CoarsenMode, build_outbound_payload
 from paydar.categorize.rules import apply_correction_and_learn, reapply_categorization
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
@@ -26,6 +36,8 @@ from paydar.ingest.absorb import scan_and_import_inbox
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
+from paydar.ops.backup import create_backup
+from paydar.ops.doctor import run_doctor
 from paydar.store.repos import NewAccount, Repos
 from paydar.store.vault import Vault
 
@@ -77,6 +89,28 @@ class AdvisorPreviewBody(_StrictBody):
 
 class AdvisorApproveBody(_StrictBody):
     payload_sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class BudgetUpsertBody(_StrictBody):
+    category_id: str = Field(min_length=1)
+    limit_cents: int = Field(gt=0)
+    period_kind: Literal["month", "pay_period"] = "month"
+
+
+class DebtInputBody(_StrictBody):
+    name: str = Field(min_length=1, max_length=120)
+    balance_cents: int = Field(gt=0)
+    apr_bps: int = Field(ge=0, le=100_000)
+    min_payment_cents: int = Field(ge=0)
+
+
+class DebtPlanBody(_StrictBody):
+    debts: list[DebtInputBody]
+    extra_monthly_cents: int = Field(ge=0, default=0)
+
+
+class AskBody(_StrictBody):
+    question: str = Field(min_length=1, max_length=400)
 
 
 class _AppState:
@@ -603,5 +637,129 @@ def create_app(  # noqa: PLR0915
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
 
         return {"approved": True, "payload_sha256": body.payload_sha256}
+
+    @app.get("/api/advisor/net-worth")
+    def get_advisor_net_worth() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            report = compute_net_worth(vault)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {
+            "as_of": report.as_of,
+            "total_assets_cents": report.total_assets_cents,
+            "total_liabilities_cents": report.total_liabilities_cents,
+            "net_worth_cents": report.net_worth_cents,
+            "accounts": [dataclasses.asdict(a) for a in report.accounts],
+        }
+
+    @app.get("/api/advisor/subscriptions")
+    def get_advisor_subscriptions() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            audit = compute_subscriptions_audit(vault)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {
+            "total_monthly_cents": audit.total_monthly_cents,
+            "total_annual_cents": audit.total_annual_cents,
+            "price_hike_count": audit.price_hike_count,
+            "items": [dataclasses.asdict(item) for item in audit.items],
+        }
+
+    @app.get("/api/budgets")
+    def get_budgets(period: str = "30d") -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            items = get_budgets_report(vault, period=period)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {"period": period, "items": items}
+
+    @app.post("/api/budgets")
+    def post_budgets(body: BudgetUpsertBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            upsert_budget(
+                vault,
+                body.category_id,
+                body.limit_cents,
+                period_kind=body.period_kind,
+            )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "ok": True,
+            "category_id": body.category_id,
+            "limit_cents": body.limit_cents,
+        }
+
+    @app.post("/api/advisor/debt-plan")
+    def post_advisor_debt_plan(body: DebtPlanBody) -> dict[str, Any]:
+        state.require_unlocked()
+        debt_inputs = [
+            DebtInput(
+                name=d.name,
+                balance_cents=d.balance_cents,
+                apr_bps=d.apr_bps,
+                min_payment_cents=d.min_payment_cents,
+            )
+            for d in body.debts
+        ]
+        comparison = compare_debt_strategies(
+            debt_inputs,
+            extra_monthly_cents=body.extra_monthly_cents,
+        )
+        return {
+            "avalanche": dataclasses.asdict(comparison.avalanche),
+            "snowball": dataclasses.asdict(comparison.snowball),
+            "interest_saved_by_avalanche_cents": comparison.interest_saved_by_avalanche_cents,
+            "months_saved_by_avalanche": comparison.months_saved_by_avalanche,
+        }
+
+    @app.post("/api/advisor/ask")
+    def post_advisor_ask(body: AskBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            result = answer_local_question(vault, body.question)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {
+            "answer": result.answer,
+            "facts_used": list(result.facts_used),
+            "offline": result.offline,
+        }
+
+    @app.post("/api/ops/backup")
+    def post_ops_backup() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            backup_dir, manifest = create_backup(paths, vault)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "backup_dir": str(backup_dir),
+            "manifest": dataclasses.asdict(manifest),
+        }
+
+    @app.get("/api/ops/doctor")
+    def get_ops_doctor() -> dict[str, Any]:
+        report = run_doctor(paths)
+        return {
+            "ok": report.ok,
+            "checks": [dataclasses.asdict(c) for c in report.checks],
+        }
 
     return app

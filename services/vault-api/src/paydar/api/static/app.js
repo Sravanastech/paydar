@@ -6,6 +6,9 @@
     dashboard: null,
     review: null,
     advisorHealth: null,
+    advisorNetWorth: null,
+    advisorSubscriptions: null,
+    advisorBudgets: null,
     advisorPreview: null,
     categoryMap: new Map(),
     activeTab: "cockpit",
@@ -16,6 +19,7 @@
     scanning: false,
     uploading: false,
     reapplying: false,
+    creatingBackup: false,
   };
 
   const els = {
@@ -84,6 +88,7 @@
     labelUploadStatement: document.getElementById("label-upload-statement"),
     btnScanRetain: document.getElementById("btn-scan-retain"),
     btnScanAbsorb: document.getElementById("btn-scan-absorb"),
+    btnCreateBackup: document.getElementById("btn-create-backup"),
     scanResultsBox: document.getElementById("scan-results-box"),
     scanSummaryPills: document.getElementById("scan-summary-pills"),
     scanOutcomesList: document.getElementById("scan-outcomes-list"),
@@ -109,6 +114,25 @@
     advisorFees: document.getElementById("advisor-fees"),
     advisorIncomeSub: document.getElementById("advisor-income-sub"),
     advisorAllocation: document.getElementById("advisor-allocation"),
+    advisorNwAsOf: document.getElementById("advisor-nw-as-of"),
+    advisorNwAssets: document.getElementById("advisor-nw-assets"),
+    advisorNwLiabilities: document.getElementById("advisor-nw-liabilities"),
+    advisorNwTotal: document.getElementById("advisor-nw-total"),
+    formAdvisorAsk: document.getElementById("form-advisor-ask"),
+    advisorAskInput: document.getElementById("advisor-ask-input"),
+    btnAdvisorAsk: document.getElementById("btn-advisor-ask"),
+    advisorAskResult: document.getElementById("advisor-ask-result"),
+    advisorAskAnswer: document.getElementById("advisor-ask-answer"),
+    advisorAskFacts: document.getElementById("advisor-ask-facts"),
+    advisorSubsMonthly: document.getElementById("advisor-subs-monthly"),
+    advisorSubsAnnual: document.getElementById("advisor-subs-annual"),
+    advisorSubsHikes: document.getElementById("advisor-subs-hikes"),
+    advisorSubsList: document.getElementById("advisor-subs-list"),
+    formBudgetUpsert: document.getElementById("form-budget-upsert"),
+    budgetCategorySelect: document.getElementById("budget-category-select"),
+    budgetLimitDollars: document.getElementById("budget-limit-dollars"),
+    btnBudgetSave: document.getElementById("btn-budget-save"),
+    advisorBudgetsList: document.getElementById("advisor-budgets-list"),
     advisorRecsCount: document.getElementById("advisor-recs-count"),
     advisorRecsList: document.getElementById("advisor-recommendations-list"),
     advisorTopicsList: document.getElementById("advisor-topics-list"),
@@ -337,12 +361,16 @@
 
   async function loadUnlockedData() {
     const periodParam = encodeURIComponent(state.activePeriod || "30d");
-    const [status, dashboard, review, advisorHealth] = await Promise.all([
-      apiFetch("/api/status"),
-      apiFetch(`/api/dashboard?period=${periodParam}`),
-      apiFetch("/api/review"),
-      apiFetch("/api/advisor/health").catch(() => null),
-    ]);
+    const [status, dashboard, review, advisorHealth, advisorNetWorth, advisorSubscriptions, advisorBudgets] =
+      await Promise.all([
+        apiFetch("/api/status"),
+        apiFetch(`/api/dashboard?period=${periodParam}`),
+        apiFetch("/api/review"),
+        apiFetch("/api/advisor/health").catch(() => null),
+        apiFetch("/api/advisor/net-worth").catch(() => null),
+        apiFetch("/api/advisor/subscriptions").catch(() => null),
+        apiFetch(`/api/budgets?period=${periodParam}`).catch(() => null),
+      ]);
 
     state.status = status;
     state.dashboard = dashboard;
@@ -351,6 +379,9 @@
     }
     state.review = review;
     state.advisorHealth = advisorHealth;
+    state.advisorNetWorth = advisorNetWorth;
+    state.advisorSubscriptions = advisorSubscriptions;
+    state.advisorBudgets = advisorBudgets;
     state.categoryMap = new Map();
     if (review && Array.isArray(review.categories)) {
       for (const cat of review.categories) {
@@ -1053,6 +1084,255 @@
         els.advisorTopicsList.appendChild(box);
       }
     }
+
+    renderAdvisorNetWorth();
+    renderAdvisorSubscriptions();
+    renderAdvisorBudgets();
+  }
+
+  function renderAdvisorNetWorth() {
+    const nw = state.advisorNetWorth;
+    if (!nw || !els.advisorNwAssets) return;
+    els.advisorNwAsOf.textContent = formatTimestamp(nw.as_of);
+    els.advisorNwAssets.textContent = formatCents(nw.total_assets_cents);
+    els.advisorNwLiabilities.textContent = formatCents(nw.total_liabilities_cents);
+    els.advisorNwTotal.textContent = formatCents(nw.net_worth_cents);
+    els.advisorNwTotal.classList.toggle("text-rose", Number(nw.net_worth_cents) < 0);
+    els.advisorNwTotal.classList.toggle("text-emerald", Number(nw.net_worth_cents) > 0);
+  }
+
+  function renderAdvisorSubscriptions() {
+    const audit = state.advisorSubscriptions;
+    if (!els.advisorSubsList) return;
+    clearNode(els.advisorSubsList);
+
+    if (!audit) {
+      els.advisorSubsList.appendChild(
+        createEl("p", "muted-copy", "No subscription audit data available.")
+      );
+      return;
+    }
+
+    els.advisorSubsMonthly.textContent = `${formatCents(audit.total_monthly_cents)}/mo`;
+    els.advisorSubsAnnual.textContent = `${formatCents(audit.total_annual_cents)}/yr`;
+    const hikes = Number(audit.price_hike_count || 0);
+    if (hikes > 0) {
+      els.advisorSubsHikes.textContent = `${hikes} price ${hikes === 1 ? "hike" : "hike(s)"}`;
+      els.advisorSubsHikes.hidden = false;
+    } else {
+      els.advisorSubsHikes.hidden = true;
+    }
+
+    const items = Array.isArray(audit.items) ? audit.items : [];
+    if (items.length === 0) {
+      els.advisorSubsList.appendChild(
+        createEl("p", "muted-copy", "No recurring bills or subscriptions detected yet.")
+      );
+      return;
+    }
+
+    for (const item of items) {
+      const box = createEl("div", "card panel-card");
+      box.style.padding = "12px 14px";
+
+      const head = createEl("div", "panel-header");
+      head.style.marginBottom = "4px";
+      const left = createEl("div");
+      left.style.display = "flex";
+      left.style.alignItems = "center";
+      left.style.gap = "8px";
+      left.style.flexWrap = "wrap";
+      left.appendChild(createEl("span", "panel-title", item.merchant));
+      if (Number(item.price_change_cents) > 0) {
+        left.appendChild(
+          createEl(
+            "span",
+            "pill pill-rose money",
+            `+${formatCents(item.price_change_cents)} hike`
+          )
+        );
+      }
+      head.appendChild(left);
+      head.appendChild(
+        createEl("span", "cat-amount money", `${formatCents(item.monthly_equivalent_cents)}/mo`)
+      );
+      box.appendChild(head);
+
+      const meta = createEl(
+        "div",
+        "mono-subtle",
+        `${formatCategoryLabel(item.category_id)} \u00b7 Every ${item.cadence_days}d \u00b7 Next due ${item.next_due_date}`
+      );
+      box.appendChild(meta);
+      els.advisorSubsList.appendChild(box);
+    }
+  }
+
+  function populateBudgetCategorySelect() {
+    if (!els.budgetCategorySelect) return;
+    const prevValue = els.budgetCategorySelect.value;
+    const categories =
+      (state.review && Array.isArray(state.review.categories) && state.review.categories) ||
+      (state.dashboard && Array.isArray(state.dashboard.categories) && state.dashboard.categories) ||
+      [];
+    clearNode(els.budgetCategorySelect);
+
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Choose category\u2026";
+    els.budgetCategorySelect.appendChild(placeholder);
+
+    for (const cat of categories) {
+      if (cat.group_key === "income" || cat.group_key === "transfers") continue;
+      const opt = document.createElement("option");
+      opt.value = cat.category_id;
+      opt.textContent = cat.name || formatCategoryLabel(cat.category_id);
+      if (prevValue && cat.category_id === prevValue) opt.selected = true;
+      els.budgetCategorySelect.appendChild(opt);
+    }
+  }
+
+  function renderAdvisorBudgets() {
+    populateBudgetCategorySelect();
+    if (!els.advisorBudgetsList) return;
+    clearNode(els.advisorBudgetsList);
+
+    const report = state.advisorBudgets;
+    const items = report && Array.isArray(report.items) ? report.items : [];
+    if (items.length === 0) {
+      els.advisorBudgetsList.appendChild(
+        createEl("p", "muted-copy", "No category budgets configured yet. Add a monthly limit above.")
+      );
+      return;
+    }
+
+    for (const b of items) {
+      const row = createEl("div", "cat-row");
+      const top = createEl("div", "cat-row-top");
+
+      const nameWrap = createEl("div", "cat-name-wrap");
+      nameWrap.appendChild(
+        createEl("span", "cat-name", b.category_name || formatCategoryLabel(b.category_id))
+      );
+      const statusCls =
+        b.status === "exceeded"
+          ? "pill pill-rose"
+          : b.status === "warning"
+            ? "pill pill-amber"
+            : "pill pill-emerald";
+      nameWrap.appendChild(createEl("span", statusCls, `${b.status} (${b.pct_used}%)`));
+
+      const amtText = `${formatCents(b.spent_cents)} / ${formatCents(b.limit_cents)}`;
+      top.appendChild(nameWrap);
+      top.appendChild(createEl("span", "cat-amount money", amtText));
+
+      const bar = document.createElement("progress");
+      bar.className = "cat-progress";
+      bar.max = Math.max(1, Number(b.limit_cents || 1));
+      bar.value = Math.min(Number(b.limit_cents || 1), Math.max(0, Number(b.spent_cents || 0)));
+      bar.setAttribute("aria-label", `${b.category_name || b.category_id} budget utilization`);
+
+      row.appendChild(top);
+      row.appendChild(bar);
+      els.advisorBudgetsList.appendChild(row);
+    }
+  }
+
+  async function handleAdvisorAsk(event) {
+    event.preventDefault();
+    const question = (els.advisorAskInput.value || "").trim();
+    if (!question) {
+      showToast("Enter a question to ask Paydar.", "amber");
+      els.advisorAskInput.focus();
+      return;
+    }
+
+    els.btnAdvisorAsk.disabled = true;
+    els.btnAdvisorAsk.textContent = "Thinking\u2026";
+    try {
+      const res = await apiFetch("/api/advisor/ask", {
+        method: "POST",
+        body: { question },
+      });
+      els.advisorAskAnswer.textContent = res.answer || "";
+      clearNode(els.advisorAskFacts);
+      const facts = Array.isArray(res.facts_used) ? res.facts_used : [];
+      for (const fact of facts) {
+        els.advisorAskFacts.appendChild(createEl("span", "pill pill-muted mono-subtle", fact));
+      }
+      els.advisorAskResult.hidden = false;
+    } catch (err) {
+      showToast(err.message || "Failed to answer question.", "rose");
+    } finally {
+      els.btnAdvisorAsk.disabled = false;
+      els.btnAdvisorAsk.textContent = "Ask";
+    }
+  }
+
+  async function handleBudgetUpsert(event) {
+    event.preventDefault();
+    const categoryId = (els.budgetCategorySelect.value || "").trim();
+    const rawDollars = Number(els.budgetLimitDollars.value);
+    if (!categoryId) {
+      showToast("Select a category for this budget.", "amber");
+      els.budgetCategorySelect.focus();
+      return;
+    }
+    if (!Number.isFinite(rawDollars) || rawDollars <= 0) {
+      showToast("Enter a positive dollar limit.", "amber");
+      els.budgetLimitDollars.focus();
+      return;
+    }
+    const limitCents = Math.round(rawDollars * 100);
+    if (limitCents <= 0) {
+      showToast("Enter a positive dollar limit.", "amber");
+      return;
+    }
+
+    els.btnBudgetSave.disabled = true;
+    els.btnBudgetSave.textContent = "Saving\u2026";
+    try {
+      await apiFetch("/api/budgets", {
+        method: "POST",
+        body: {
+          category_id: categoryId,
+          limit_cents: limitCents,
+          period_kind: "month",
+        },
+      });
+      const periodParam = encodeURIComponent(state.activePeriod || "30d");
+      state.advisorBudgets = await apiFetch(`/api/budgets?period=${periodParam}`);
+      renderAdvisorBudgets();
+      els.budgetLimitDollars.value = "";
+      showToast(
+        `Saved ${formatCategoryLabel(categoryId)} budget (${formatCents(limitCents)}/mo).`,
+        "emerald"
+      );
+    } catch (err) {
+      showToast(err.message || "Could not save budget.", "rose");
+    } finally {
+      els.btnBudgetSave.disabled = false;
+      els.btnBudgetSave.textContent = "Save Budget";
+    }
+  }
+
+  async function handleCreateBackup() {
+    if (state.creatingBackup || !els.btnCreateBackup) return;
+    state.creatingBackup = true;
+    els.btnCreateBackup.disabled = true;
+    els.btnCreateBackup.textContent = "Creating Backup\u2026";
+    try {
+      const res = await apiFetch("/api/ops/backup", { method: "POST" });
+      const fullPath = String((res && res.backup_dir) || "");
+      const folderName = fullPath.split(/[\\/]/).filter(Boolean).pop() || fullPath || "backup";
+      showToast(`Encrypted backup created: ${folderName}`, "emerald");
+    } catch (err) {
+      showToast(err.message || "Backup creation failed.", "rose");
+    } finally {
+      state.creatingBackup = false;
+      els.btnCreateBackup.disabled = false;
+      els.btnCreateBackup.textContent = "Create Encrypted Backup";
+    }
   }
 
   async function handleAdvisorPreview(event) {
@@ -1365,6 +1645,9 @@
     state.dashboard = null;
     state.review = null;
     state.advisorHealth = null;
+    state.advisorNetWorth = null;
+    state.advisorSubscriptions = null;
+    state.advisorBudgets = null;
     state.advisorPreview = null;
     state.unlockMeta = null;
     state.categoryMap.clear();
@@ -1377,6 +1660,14 @@
     clearNode(els.advisorRecsList);
     clearNode(els.advisorTopicsList);
     clearNode(els.advisorViolationsList);
+    if (els.advisorSubsList) clearNode(els.advisorSubsList);
+    if (els.advisorBudgetsList) clearNode(els.advisorBudgetsList);
+    if (els.advisorAskFacts) clearNode(els.advisorAskFacts);
+    if (els.advisorAskResult) els.advisorAskResult.hidden = true;
+    if (els.advisorAskAnswer) els.advisorAskAnswer.textContent = "";
+    if (els.advisorNwAssets) els.advisorNwAssets.textContent = "\u2014";
+    if (els.advisorNwLiabilities) els.advisorNwLiabilities.textContent = "\u2014";
+    if (els.advisorNwTotal) els.advisorNwTotal.textContent = "\u2014";
     els.advisorPreviewResult.hidden = true;
     els.advisorPayloadJson.textContent = "";
     els.btnAdvisorApprove.disabled = true;
@@ -1493,6 +1784,15 @@
     els.formAddAccount.addEventListener("submit", handleAddAccount);
     els.formAdvisorPreview.addEventListener("submit", handleAdvisorPreview);
     els.btnAdvisorApprove.addEventListener("click", handleAdvisorApprove);
+    if (els.formAdvisorAsk) {
+      els.formAdvisorAsk.addEventListener("submit", handleAdvisorAsk);
+    }
+    if (els.formBudgetUpsert) {
+      els.formBudgetUpsert.addEventListener("submit", handleBudgetUpsert);
+    }
+    if (els.btnCreateBackup) {
+      els.btnCreateBackup.addEventListener("click", handleCreateBackup);
+    }
     els.inputUploadStatement.addEventListener("change", handleStatementUpload);
 
     els.btnCopyRecovery.addEventListener("click", async () => {

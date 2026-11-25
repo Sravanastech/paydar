@@ -633,3 +633,169 @@ def test_pdf_upload_scan_and_advisor_privacy_gate(tmp_path: Path) -> None:  # no
         assert "emergency fund" not in all_payloads
     finally:
         vault.lock()
+
+
+def test_advisor_pro_endpoints_and_backup_api(tmp_path: Path) -> None:  # noqa: PLR0915
+    """Exercise Advisor Pro endpoints (net worth, subscriptions, budgets, debt plan, ask) and Ops API (backup, doctor)."""
+    paths = PaydarPaths(tmp_path / "advisor_pro_home")
+    app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
+    client = TestClient(app)
+
+    # /api/ops/doctor works even before init/unlock; unlocked-only endpoints return 423
+    r_doc_locked = client.get("/api/ops/doctor")
+    assert r_doc_locked.status_code == 200
+    doc_locked = r_doc_locked.json()
+    assert isinstance(doc_locked["ok"], bool)
+    assert len(doc_locked["checks"]) >= 4
+
+    assert client.get("/api/advisor/net-worth").status_code == 423
+    assert client.get("/api/advisor/subscriptions").status_code == 423
+    assert client.get("/api/budgets").status_code == 423
+    assert (
+        client.post(
+            "/api/budgets",
+            json={"category_id": "groceries", "limit_cents": 50000, "period_kind": "month"},
+        ).status_code
+        == 423
+    )
+    assert (
+        client.post(
+            "/api/advisor/debt-plan",
+            json={"debts": [], "extra_monthly_cents": 0},
+        ).status_code
+        == 423
+    )
+    assert (
+        client.post("/api/advisor/ask", json={"question": "What is my net worth?"}).status_code
+        == 423
+    )
+    assert client.post("/api/ops/backup").status_code == 423
+
+    # Init, unlock, create accounts, and import synthetic fixtures
+    assert client.post("/api/init", json={"passphrase": "pro-vault-pass!"}).status_code == 200
+    assert client.post("/api/unlock", json={"passphrase": "pro-vault-pass!"}).status_code == 200
+
+    assert (
+        client.post(
+            "/api/accounts",
+            json={
+                "display_label": "SynthBank Checking",
+                "institution_key": "synthbank",
+                "account_type": "checking",
+                "last4": "6789",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/accounts",
+            json={
+                "display_label": "SynthCard Visa",
+                "institution_key": "synthcard",
+                "account_type": "credit_card",
+                "last4": "1111",
+            },
+        ).status_code
+        == 200
+    )
+
+    _copy_clean_synthetic_fixtures(paths.inbox)
+    r_scan = client.post(
+        "/api/inbox/scan",
+        json={"mode": "retain", "auto_create_accounts": False},
+    )
+    assert r_scan.status_code == 200
+    assert r_scan.json()["rows_inserted"] > 0
+
+    # 1. Net worth
+    r_nw = client.get("/api/advisor/net-worth")
+    assert r_nw.status_code == 200
+    nw = r_nw.json()
+    assert nw["total_assets_cents"] > 0
+    assert nw["total_liabilities_cents"] >= 0
+    assert nw["net_worth_cents"] == nw["total_assets_cents"] - nw["total_liabilities_cents"]
+    assert len(nw["accounts"]) == 2
+    assert isinstance(nw["as_of"], str) and len(nw["as_of"]) == 10
+
+    # 2. Subscriptions audit
+    r_subs = client.get("/api/advisor/subscriptions")
+    assert r_subs.status_code == 200
+    subs = r_subs.json()
+    assert subs["total_monthly_cents"] >= 0
+    assert subs["total_annual_cents"] >= 0
+    assert subs["price_hike_count"] >= 0
+    assert isinstance(subs["items"], list)
+    assert len(subs["items"]) >= 1
+
+    # 3. Budgets upsert & report
+    r_b_post = client.post(
+        "/api/budgets",
+        json={"category_id": "groceries", "limit_cents": 50000, "period_kind": "month"},
+    )
+    assert r_b_post.status_code == 200
+    assert r_b_post.json() == {"ok": True, "category_id": "groceries", "limit_cents": 50000}
+
+    r_b_get = client.get("/api/budgets?period=30d")
+    assert r_b_get.status_code == 200
+    b_data = r_b_get.json()
+    assert b_data["period"] == "30d"
+    assert len(b_data["items"]) == 1
+    assert b_data["items"][0]["category_id"] == "groceries"
+    assert b_data["items"][0]["limit_cents"] == 50000
+    assert b_data["items"][0]["status"] in {"ok", "warning", "exceeded"}
+
+    # 4. Debt payoff planner (Avalanche vs Snowball)
+    r_debt = client.post(
+        "/api/advisor/debt-plan",
+        json={
+            "debts": [
+                {
+                    "name": "High APR Card",
+                    "balance_cents": 400_000,
+                    "apr_bps": 2400,
+                    "min_payment_cents": 12_000,
+                },
+                {
+                    "name": "Small Store Card",
+                    "balance_cents": 150_000,
+                    "apr_bps": 1200,
+                    "min_payment_cents": 5_000,
+                },
+            ],
+            "extra_monthly_cents": 20_000,
+        },
+    )
+    assert r_debt.status_code == 200
+    debt = r_debt.json()
+    assert debt["avalanche"]["strategy"] == "avalanche"
+    assert debt["snowball"]["strategy"] == "snowball"
+    assert debt["avalanche"]["months_to_payoff"] > 0
+    assert debt["interest_saved_by_avalanche_cents"] >= 0
+    assert debt["months_saved_by_avalanche"] >= 0
+
+    # 5. Offline grounded Q&A
+    r_ask = client.post("/api/advisor/ask", json={"question": "What is my net worth?"})
+    assert r_ask.status_code == 200
+    ask = r_ask.json()
+    assert ask["offline"] is True
+    assert "net worth" in ask["answer"].lower()
+    assert len(ask["facts_used"]) >= 3
+
+    # 6. Encrypted backup creation
+    r_bak = client.post("/api/ops/backup")
+    assert r_bak.status_code == 200
+    bak = r_bak.json()
+    backup_dir = Path(bak["backup_dir"])
+    assert backup_dir.is_dir()
+    assert (backup_dir / "manifest.json").is_file()
+    assert len(bak["manifest"]["db_sha256"]) == 64
+    assert len(bak["manifest"]["keyfile_sha256"]) == 64
+
+    # 7. Doctor when unlocked
+    r_doc = client.get("/api/ops/doctor")
+    assert r_doc.status_code == 200
+    doc = r_doc.json()
+    assert isinstance(doc["ok"], bool)
+    check_names = {c["name"] for c in doc["checks"]}
+    assert {"synced_folder", "folder_permissions", "vault_files", "no_plaintext_db"} <= check_names

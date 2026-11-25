@@ -334,6 +334,9 @@
               <button id="btn-scan-absorb" type="button" class="btn btn-ghost">
                 Scan Inbox (Absorb Mode)
               </button>
+              <button id="btn-create-backup" type="button" class="btn btn-ghost">
+                Create Encrypted Backup
+              </button>
             </div>
 
             <div id="scan-results-box" class="scan-results" hidden>
@@ -463,6 +466,85 @@
               <span class="pill pill-local">100% Offline Exact Cents</span>
             </div>
             <div id="advisor-allocation" class="category-chart"></div>
+          </div>
+
+          <!-- Net Worth Summary -->
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">Net Worth Summary</h2>
+              <span id="advisor-nw-as-of" class="mono-subtle">As of &mdash;</span>
+            </div>
+            <div class="kpi-strip" style="margin-bottom: 0;">
+              <div class="meta-tile">
+                <span class="meta-label">Total Assets</span>
+                <span id="advisor-nw-assets" class="kpi-value money text-emerald">&mdash;</span>
+              </div>
+              <div class="meta-tile">
+                <span class="meta-label">Total Liabilities</span>
+                <span id="advisor-nw-liabilities" class="kpi-value money text-rose">&mdash;</span>
+              </div>
+              <div class="meta-tile">
+                <span class="meta-label">Net Worth</span>
+                <span id="advisor-nw-total" class="kpi-value money">&mdash;</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Ask Paydar (100% Offline, Grounded) -->
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">Ask Paydar (100% Offline, Grounded)</h2>
+              <span class="pill pill-local">Zero Cloud &bull; Exact Ledger</span>
+            </div>
+            <form id="form-advisor-ask" class="stack-sm" novalidate>
+              <div class="field-row" style="grid-template-columns: 1fr auto; align-items: end;">
+                <div class="field">
+                  <label for="advisor-ask-input">Ask a question about your finances</label>
+                  <input id="advisor-ask-input" name="question" type="text" maxlength="400" placeholder="e.g., What is my net worth? How much am I spending on subscriptions?">
+                </div>
+                <button id="btn-advisor-ask" type="submit" class="btn btn-primary">Ask</button>
+              </div>
+            </form>
+            <div id="advisor-ask-result" class="stack-sm" style="margin-top: 14px;" hidden>
+              <p id="advisor-ask-answer" style="margin: 0; color: var(--text-primary); line-height: 1.5;"></p>
+              <div id="advisor-ask-facts" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+            </div>
+          </div>
+
+          <!-- Subscriptions Audit & Category Budgets -->
+          <div class="cockpit-grid">
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Subscriptions &amp; Recurring Audit</h2>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                  <span id="advisor-subs-monthly" class="pill pill-muted money">$0.00/mo</span>
+                  <span id="advisor-subs-annual" class="pill pill-muted money">$0.00/yr</span>
+                  <span id="advisor-subs-hikes" class="pill pill-rose" hidden>0 hikes</span>
+                </div>
+              </div>
+              <div id="advisor-subs-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Category Budgets</h2>
+                <span class="pill pill-muted">Monthly Limits</span>
+              </div>
+              <form id="form-budget-upsert" class="stack-sm" style="margin-bottom: 14px;" novalidate>
+                <div class="field-row" style="grid-template-columns: 1fr 140px auto; align-items: end;">
+                  <div class="field">
+                    <label for="budget-category-select">Category</label>
+                    <select id="budget-category-select" name="category_id" required></select>
+                  </div>
+                  <div class="field">
+                    <label for="budget-limit-dollars">Monthly Limit ($)</label>
+                    <input id="budget-limit-dollars" name="limit_dollars" type="number" min="1" step="0.01" placeholder="500.00" required>
+                  </div>
+                  <button id="btn-budget-save" type="submit" class="btn btn-primary btn-sm">Save Budget</button>
+                </div>
+              </form>
+              <div id="advisor-budgets-list" class="category-chart"></div>
+            </div>
           </div>
 
           <!-- Recommendations & Tier-1 Research Topics -->
