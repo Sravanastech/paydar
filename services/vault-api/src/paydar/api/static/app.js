@@ -66,8 +66,11 @@
     heroLiquid: document.getElementById("hero-liquid"),
     heroBills: document.getElementById("hero-bills"),
     kpiIncome: document.getElementById("kpi-income"),
+    kpiIncomeSub: document.getElementById("kpi-income-sub"),
     kpiSpend: document.getElementById("kpi-spend"),
+    kpiSpendSub: document.getElementById("kpi-spend-sub"),
     kpiRecon: document.getElementById("kpi-recon"),
+    kpiReconSub: document.getElementById("kpi-recon-sub"),
     kpiReconPill: document.getElementById("kpi-recon-pill"),
     catTotalCount: document.getElementById("cat-total-count"),
     categoryChart: document.getElementById("category-chart"),
@@ -512,11 +515,25 @@
     els.kpiIncome.textContent = formatCents(d.income_cents);
     els.kpiSpend.textContent = formatCents(d.net_spend_cents);
 
+    const cb = d.cashflow_breakdown || {};
+    if (els.kpiIncomeSub) {
+      els.kpiIncomeSub.textContent = `Salary ${formatCents(cb.salary_cents ?? 0)} \u00b7 Other ${formatCents(cb.other_income_cents ?? 0)}`;
+    }
+    if (els.kpiSpendSub) {
+      const netCf = formatCents(cb.net_cash_flow_cents ?? 0, { showPlus: true });
+      els.kpiSpendSub.textContent = `Expenses ${formatCents(cb.expenses_cents ?? 0)} \u00b7 P2P ${formatCents(cb.p2p_net_cents ?? 0)} \u00b7 Net ${netCf}`;
+    }
+
     const statements = Array.isArray(d.statements) ? d.statements : [];
     const reconciledCount = statements.filter((s) => s.recon_status === "reconciled").length;
     const mismatchCount = statements.filter((s) => s.recon_status === "mismatch").length;
 
     els.kpiRecon.textContent = `${reconciledCount} / ${statements.length}`;
+    if (els.kpiReconSub) {
+      const filesCount = Number(d.files_count ?? 0);
+      const fileLabel = filesCount === 1 ? "1 uploaded file" : `${filesCount} uploaded files`;
+      els.kpiReconSub.textContent = `${fileLabel} \u00b7 ${formatCents(cb.transfers_excluded_cents ?? 0)} transfers excluded`;
+    }
     if (statements.length === 0) {
       els.kpiReconPill.className = "pill pill-muted";
       els.kpiReconPill.textContent = "None";

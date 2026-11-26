@@ -138,6 +138,17 @@ def test_full_importer_reconcile_dedupe_insights_and_learning(tmp_path: Path) ->
         assert report.net_spend_cents > 0
         assert len(report.by_category) > 0
         assert len(report.account_balances) == 2
+        assert (
+            report.breakdown.salary_cents + report.breakdown.other_income_cents
+            == report.income_cents
+        )
+        assert (
+            report.breakdown.expenses_cents + report.breakdown.p2p_net_cents
+            == report.net_spend_cents
+        )
+        assert report.breakdown.net_cash_flow_cents == report.income_cents - report.net_spend_cents
+        assert report.breakdown.files_count == 8
+        assert report.breakdown.transfers_excluded_cents > 0
 
         # Test rule learning + retroactive recategorization on two uncategorized transactions
         with vault.write() as conn:
@@ -397,6 +408,12 @@ def test_fastapi_http_end_to_end(tmp_path: Path) -> None:  # noqa: PLR0915
     assert dash["liquid_balance_cents"] == 950103
     assert dash["safe_to_spend_cents"] >= 0
     assert dash["income_cents"] == 750000
+    assert dash["files_count"] == 2
+    cb = dash["cashflow_breakdown"]
+    assert cb["salary_cents"] + cb["other_income_cents"] == dash["income_cents"]
+    assert cb["expenses_cents"] + cb["p2p_net_cents"] == dash["net_spend_cents"]
+    assert cb["net_cash_flow_cents"] == dash["income_cents"] - dash["net_spend_cents"]
+    assert cb["transfers_excluded_cents"] >= 0
     assert len(dash["account_balances"]) == 2
     assert len(dash["by_category"]) > 0
     assert len(dash["statements"]) == 2

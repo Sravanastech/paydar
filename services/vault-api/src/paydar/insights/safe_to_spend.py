@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import calendar
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
 from paydar.ledger.cashflow import summarise
@@ -16,10 +16,19 @@ from paydar.ledger.models import (
     TransferStatus,
     TxStatus,
 )
+from paydar.ledger.money import user_cents
 from paydar.store.repos import AccountRow, Repos, StatementRow, TransactionRow
 from paydar.store.vault import Vault
 
 _LIQUID_ACCOUNT_TYPES = frozenset({"checking", "savings", "cash"})
+_P2P_CATEGORY_IDS = frozenset(
+    {
+        "p2p_zelle",
+        "p2p_venmo",
+        "p2p_cashapp_paypal",
+        "p2p_reimbursement",
+    }
+)
 _DEFAULT_FALLBACK_PAYDAY_DAYS = 14
 _STALE_STATEMENT_DAYS = 35
 _MIN_RECURRING_OCCURRENCES = 2
@@ -105,6 +114,19 @@ class SafeToSpendSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class CashFlowBreakdown:
+    """Exact integer-cent cash-flow breakdown for reconciliation transparency."""
+
+    salary_cents: int = 0
+    other_income_cents: int = 0
+    expenses_cents: int = 0
+    p2p_net_cents: int = 0
+    net_cash_flow_cents: int = 0
+    transfers_excluded_cents: int = 0
+    files_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class SafeToSpendReport:
     """Exact integer-cent dashboard snapshot and Safe-to-Spend summary."""
 
@@ -117,6 +139,7 @@ class SafeToSpendReport:
     net_spend_cents: int
     by_category: tuple[CategorySpend, ...]
     account_balances: tuple[AccountBalance, ...]
+    breakdown: CashFlowBreakdown = field(default_factory=CashFlowBreakdown)
 
 
 def _int_median(values: Sequence[int]) -> int:
@@ -447,6 +470,61 @@ def _resolve_period_bounds(
     return max_tx_date - timedelta(days=_ROLLING_WINDOW_OFFSET_DAYS), max_tx_date
 
 
+def _compute_cashflow_breakdown(
+    lines: Sequence[EffectiveLine],
+    *,
+    start: date,
+    end: date,
+    include_untrusted: bool,
+    files_count: int,
+) -> CashFlowBreakdown:
+    """Compute exact integer-cent breakdown matching ledger.cashflow.summarise()."""
+    salary_cents = 0
+    other_income_cents = 0
+    expenses_cents = 0
+    p2p_net_cents = 0
+    transfers_excluded_cents = 0
+
+    for line in lines:
+        if line.tx_date < start or line.tx_date > end:
+            continue
+        if not line.is_trusted and not include_untrusted:
+            continue
+
+        signed_user = user_cents(line.account_class, line.amount_cents)
+        is_transfer = (
+            line.direction is Direction.TRANSFER
+            or line.group_key == "transfer"
+            or line.category_id == "internal_transfer"
+        )
+        if is_transfer:
+            transfers_excluded_cents += abs(line.amount_cents)
+            continue
+
+        if line.direction is Direction.INFLOW and line.group_key in ("income", "unassigned"):
+            if line.category_id == "income_paycheck":
+                salary_cents += signed_user
+            else:
+                other_income_cents += signed_user
+        elif line.direction in (Direction.INFLOW, Direction.OUTFLOW, Direction.CONTRA_EXPENSE):
+            spend_delta = -signed_user
+            if line.category_id in _P2P_CATEGORY_IDS:
+                p2p_net_cents += spend_delta
+            else:
+                expenses_cents += spend_delta
+
+    net_cash_flow_cents = (salary_cents + other_income_cents) - (expenses_cents + p2p_net_cents)
+    return CashFlowBreakdown(
+        salary_cents=salary_cents,
+        other_income_cents=other_income_cents,
+        expenses_cents=expenses_cents,
+        p2p_net_cents=p2p_net_cents,
+        net_cash_flow_cents=net_cash_flow_cents,
+        transfers_excluded_cents=transfers_excluded_cents,
+        files_count=files_count,
+    )
+
+
 def compute_dashboard_insights(
     vault: Vault,
     *,
@@ -465,6 +543,7 @@ def compute_dashboard_insights(
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}
     recon_by_statement = {s.statement_id: s.recon_status for s in statements}
     latest_by_account = _latest_statement_by_account(statements)
+    files_count = len({s.file_sha256 for s in statements if s.file_sha256})
 
     if today is not None:
         as_of_date = today
@@ -526,10 +605,18 @@ def compute_dashboard_insights(
         income_cents = cashflow.income_cents
         net_spend_cents = cashflow.net_spend_cents
         by_category = cashflow.by_category
+        breakdown = _compute_cashflow_breakdown(
+            effective_lines,
+            start=period_start,
+            end=period_end,
+            include_untrusted=cashflow.includes_untrusted,
+            files_count=files_count,
+        )
     else:
         income_cents = 0
         net_spend_cents = 0
         by_category = ()
+        breakdown = CashFlowBreakdown(files_count=files_count)
 
     return SafeToSpendReport(
         safe_to_spend_cents=max(0, snapshot.safe_to_spend_cents),
@@ -541,4 +628,5 @@ def compute_dashboard_insights(
         net_spend_cents=net_spend_cents,
         by_category=by_category,
         account_balances=tuple(balances),
+        breakdown=breakdown,
     )

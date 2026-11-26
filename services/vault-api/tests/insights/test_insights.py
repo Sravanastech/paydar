@@ -3,15 +3,30 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
+from paydar.crypto.envelope import KdfParams
 from paydar.insights.safe_to_spend import (
     BudgetProgress,
+    CashFlowBreakdown,
     compute_budget_progress,
+    compute_dashboard_insights,
     compute_safe_to_spend,
     detect_recurring_bills,
     estimate_next_payday,
 )
-from paydar.store.repos import AccountRow, StatementRow, TransactionRow
+from paydar.store.repos import (
+    AccountRow,
+    NewAccount,
+    NewIngestionLog,
+    NewStatement,
+    NewTransaction,
+    Repos,
+    StatementRow,
+    TransactionRow,
+)
+from paydar.store.vault import Vault
+from paydar_contracts.folder import PaydarPaths
 
 
 def _make_account(  # noqa: PLR0913
@@ -504,3 +519,251 @@ def test_compute_budget_progress_statuses() -> None:
             status="ok",
         ),
     )
+
+
+def test_dashboard_cashflow_breakdown_identities_and_files_count(tmp_path: Path) -> None:
+    """CashFlowBreakdown satisfies all 3 exact accounting identities and counts distinct files."""
+    paths = PaydarPaths(tmp_path / "breakdown_vault")
+    vault, _ = Vault.init_new(paths, "breakdown-pass-123!", kdf=KdfParams.TEST)
+    vault.unlock("breakdown-pass-123!")
+
+    try:
+        with vault.write() as conn:
+            repos = Repos(conn)
+            chk = repos.create_account(
+                NewAccount(
+                    display_label="Checking",
+                    institution_key="chase",
+                    account_class="asset",
+                    account_type="checking",
+                    last4="1111",
+                    include_in_sts=True,
+                )
+            )
+            sav = repos.create_account(
+                NewAccount(
+                    display_label="Savings",
+                    institution_key="chase",
+                    account_class="asset",
+                    account_type="savings",
+                    last4="2222",
+                    include_in_sts=True,
+                )
+            )
+            cc = repos.create_account(
+                NewAccount(
+                    display_label="Sapphire",
+                    institution_key="chase",
+                    account_class="liability",
+                    account_type="credit_card",
+                    last4="3333",
+                    include_in_sts=False,
+                )
+            )
+
+            # Two statements share one multi-account PDF file_sha256; third is a separate file.
+            repos.upsert_ingestion_log(
+                NewIngestionLog(
+                    file_sha256="sha_multi_acct_pdf_1",
+                    source_name_hint="chase_july.pdf",
+                    status="imported",
+                )
+            )
+            repos.upsert_ingestion_log(
+                NewIngestionLog(
+                    file_sha256="sha_card_pdf_2",
+                    source_name_hint="sapphire_july.pdf",
+                    status="imported",
+                )
+            )
+            s_chk = repos.create_statement(
+                NewStatement(
+                    account_id=chk.account_id,
+                    file_sha256="sha_multi_acct_pdf_1",
+                    period_start="2026-07-01",
+                    period_end="2026-07-31",
+                    opening_balance_cents=100_000,
+                    closing_balance_cents=300_000,
+                    balance_source="statement",
+                    recon_status="reconciled",
+                )
+            )
+            repos.create_statement(
+                NewStatement(
+                    account_id=sav.account_id,
+                    file_sha256="sha_multi_acct_pdf_1",
+                    period_start="2026-07-01",
+                    period_end="2026-07-31",
+                    opening_balance_cents=50_000,
+                    closing_balance_cents=50_000,
+                    balance_source="statement",
+                    recon_status="reconciled",
+                )
+            )
+            s_cc = repos.create_statement(
+                NewStatement(
+                    account_id=cc.account_id,
+                    file_sha256="sha_card_pdf_2",
+                    period_start="2026-07-01",
+                    period_end="2026-07-31",
+                    opening_balance_cents=0,
+                    closing_balance_cents=40_000,
+                    balance_source="statement",
+                    recon_status="reconciled",
+                )
+            )
+
+            # Salary paycheck: +$4,000.00
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=chk.account_id,
+                    statement_id=s_chk.statement_id,
+                    tx_date="2026-07-15",
+                    post_date="2026-07-15",
+                    raw_description="ACME PAYROLL",
+                    normalized_merchant="ACME PAYROLL",
+                    amount_cents=400_000,
+                    dedupe_key="k1",
+                    direction="inflow",
+                    category_id="income_paycheck",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            # Other income (interest/uncategorized deposit): +$25.50
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=chk.account_id,
+                    statement_id=s_chk.statement_id,
+                    tx_date="2026-07-20",
+                    post_date="2026-07-20",
+                    raw_description="INTEREST PAYMENT",
+                    normalized_merchant="INTEREST PAYMENT",
+                    amount_cents=2_550,
+                    dedupe_key="k2",
+                    direction="inflow",
+                    category_id="uncategorized",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            # Rent expense on checking: -$1,500.00
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=chk.account_id,
+                    statement_id=s_chk.statement_id,
+                    tx_date="2026-07-05",
+                    post_date="2026-07-05",
+                    raw_description="OAKWOOD RENT",
+                    normalized_merchant="OAKWOOD RENT",
+                    amount_cents=-150_000,
+                    dedupe_key="k3",
+                    direction="outflow",
+                    category_id="housing_rent",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            # Credit card purchase (liability positive = outflow): $400.00
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=cc.account_id,
+                    statement_id=s_cc.statement_id,
+                    tx_date="2026-07-10",
+                    post_date="2026-07-10",
+                    raw_description="WHOLE FOODS",
+                    normalized_merchant="WHOLE FOODS",
+                    amount_cents=40_000,
+                    dedupe_key="k4",
+                    direction="outflow",
+                    category_id="groceries",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            # P2P Zelle outflow: -$300.00, P2P Venmo reimbursement inflow: +$120.00 -> net P2P = +$180.00
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=chk.account_id,
+                    statement_id=s_chk.statement_id,
+                    tx_date="2026-07-12",
+                    post_date="2026-07-12",
+                    raw_description="ZELLE TO ALEX",
+                    normalized_merchant="ZELLE",
+                    amount_cents=-30_000,
+                    dedupe_key="k5",
+                    direction="outflow",
+                    category_id="p2p_zelle",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=chk.account_id,
+                    statement_id=s_chk.statement_id,
+                    tx_date="2026-07-14",
+                    post_date="2026-07-14",
+                    raw_description="VENMO FROM SAM",
+                    normalized_merchant="VENMO",
+                    amount_cents=12_000,
+                    dedupe_key="k6",
+                    direction="inflow",
+                    category_id="p2p_venmo",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            # Internal transfer / CC payment legs: -$400 checking, -$400 CC -> $800 excluded volume
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=chk.account_id,
+                    statement_id=s_chk.statement_id,
+                    tx_date="2026-07-25",
+                    post_date="2026-07-25",
+                    raw_description="CHASE CARD AUTOPAY",
+                    normalized_merchant="CHASE CARD AUTOPAY",
+                    amount_cents=-40_000,
+                    dedupe_key="k7",
+                    direction="transfer",
+                    category_id="internal_transfer",
+                    transfer_status="matched",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+            repos.insert_transaction(
+                NewTransaction(
+                    account_id=cc.account_id,
+                    statement_id=s_cc.statement_id,
+                    tx_date="2026-07-25",
+                    post_date="2026-07-25",
+                    raw_description="PAYMENT THANK YOU",
+                    normalized_merchant="PAYMENT THANK YOU",
+                    amount_cents=-40_000,
+                    dedupe_key="k8",
+                    direction="transfer",
+                    category_id="internal_transfer",
+                    transfer_status="matched",
+                    categorization_source="rule",
+                    needs_review=False,
+                )
+            )
+
+        report = compute_dashboard_insights(vault, period="all")
+        bd = report.breakdown
+        assert bd == CashFlowBreakdown(
+            salary_cents=400_000,
+            other_income_cents=2_550,
+            expenses_cents=190_000,
+            p2p_net_cents=18_000,
+            net_cash_flow_cents=194_550,
+            transfers_excluded_cents=80_000,
+            files_count=2,
+        )
+        # Exact accounting identities
+        assert bd.salary_cents + bd.other_income_cents == report.income_cents
+        assert bd.expenses_cents + bd.p2p_net_cents == report.net_spend_cents
+        assert bd.net_cash_flow_cents == report.income_cents - report.net_spend_cents
+    finally:
+        vault.lock()

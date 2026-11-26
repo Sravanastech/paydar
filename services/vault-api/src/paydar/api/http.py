@@ -309,6 +309,15 @@ def create_app(  # noqa: PLR0915
             "as_of": report.as_of,
             "income_cents": report.income_cents,
             "net_spend_cents": report.net_spend_cents,
+            "files_count": report.breakdown.files_count,
+            "cashflow_breakdown": {
+                "salary_cents": report.breakdown.salary_cents,
+                "other_income_cents": report.breakdown.other_income_cents,
+                "expenses_cents": report.breakdown.expenses_cents,
+                "p2p_net_cents": report.breakdown.p2p_net_cents,
+                "net_cash_flow_cents": report.breakdown.net_cash_flow_cents,
+                "transfers_excluded_cents": report.breakdown.transfers_excluded_cents,
+            },
             "by_category": [
                 {
                     "category_id": c.category_id,
