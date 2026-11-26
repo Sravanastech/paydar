@@ -7,6 +7,9 @@
     review: null,
     advisorHealth: null,
     advisorNetWorth: null,
+    advisorManualBalances: null,
+    advisorPayroll: null,
+    advisorDebtPlan: null,
     advisorSubscriptions: null,
     advisorBudgets: null,
     advisorPreview: null,
@@ -121,6 +124,36 @@
     advisorNwAssets: document.getElementById("advisor-nw-assets"),
     advisorNwLiabilities: document.getElementById("advisor-nw-liabilities"),
     advisorNwTotal: document.getElementById("advisor-nw-total"),
+    advisorManualCount: document.getElementById("advisor-manual-count"),
+    formManualBalance: document.getElementById("form-manual-balance"),
+    manualLabel: document.getElementById("manual-label"),
+    manualClass: document.getElementById("manual-class"),
+    manualType: document.getElementById("manual-type"),
+    manualBalance: document.getElementById("manual-balance"),
+    manualApr: document.getElementById("manual-apr"),
+    manualMinPayment: document.getElementById("manual-min-payment"),
+    btnManualAdd: document.getElementById("btn-manual-add"),
+    advisorManualList: document.getElementById("advisor-manual-list"),
+    advisorPayrollBadge: document.getElementById("advisor-payroll-badge"),
+    advisorPayrollSummary: document.getElementById("advisor-payroll-summary"),
+    advisorTrueSavingsRate: document.getElementById("advisor-true-savings-rate"),
+    advisorPretaxSavings: document.getElementById("advisor-pretax-savings"),
+    formPayrollProfile: document.getElementById("form-payroll-profile"),
+    payrollGross: document.getElementById("payroll-gross"),
+    payrollCadence: document.getElementById("payroll-cadence"),
+    payroll401k: document.getElementById("payroll-401k"),
+    payrollHsa: document.getElementById("payroll-hsa"),
+    btnPayrollSave: document.getElementById("btn-payroll-save"),
+    formDebtPlan: document.getElementById("form-debt-plan"),
+    debtExtraPayment: document.getElementById("debt-extra-payment"),
+    btnDebtCompare: document.getElementById("btn-debt-compare"),
+    advisorDebtEmpty: document.getElementById("advisor-debt-empty"),
+    advisorDebtResult: document.getElementById("advisor-debt-result"),
+    debtAvalancheMonths: document.getElementById("debt-avalanche-months"),
+    debtAvalancheInterest: document.getElementById("debt-avalanche-interest"),
+    debtSnowballMonths: document.getElementById("debt-snowball-months"),
+    debtSnowballInterest: document.getElementById("debt-snowball-interest"),
+    debtInterestSaved: document.getElementById("debt-interest-saved"),
     formAdvisorAsk: document.getElementById("form-advisor-ask"),
     advisorAskInput: document.getElementById("advisor-ask-input"),
     btnAdvisorAsk: document.getElementById("btn-advisor-ask"),
@@ -364,16 +397,27 @@
 
   async function loadUnlockedData() {
     const periodParam = encodeURIComponent(state.activePeriod || "30d");
-    const [status, dashboard, review, advisorHealth, advisorNetWorth, advisorSubscriptions, advisorBudgets] =
-      await Promise.all([
-        apiFetch("/api/status"),
-        apiFetch(`/api/dashboard?period=${periodParam}`),
-        apiFetch("/api/review"),
-        apiFetch("/api/advisor/health").catch(() => null),
-        apiFetch("/api/advisor/net-worth").catch(() => null),
-        apiFetch("/api/advisor/subscriptions").catch(() => null),
-        apiFetch(`/api/budgets?period=${periodParam}`).catch(() => null),
-      ]);
+    const [
+      status,
+      dashboard,
+      review,
+      advisorHealth,
+      advisorNetWorth,
+      advisorManualBalances,
+      advisorPayroll,
+      advisorSubscriptions,
+      advisorBudgets,
+    ] = await Promise.all([
+      apiFetch("/api/status"),
+      apiFetch(`/api/dashboard?period=${periodParam}`),
+      apiFetch("/api/review"),
+      apiFetch("/api/advisor/health").catch(() => null),
+      apiFetch("/api/advisor/net-worth").catch(() => null),
+      apiFetch("/api/advisor/manual-balances").catch(() => null),
+      apiFetch("/api/advisor/payroll").catch(() => null),
+      apiFetch("/api/advisor/subscriptions").catch(() => null),
+      apiFetch(`/api/budgets?period=${periodParam}`).catch(() => null),
+    ]);
 
     state.status = status;
     state.dashboard = dashboard;
@@ -383,6 +427,8 @@
     state.review = review;
     state.advisorHealth = advisorHealth;
     state.advisorNetWorth = advisorNetWorth;
+    state.advisorManualBalances = advisorManualBalances;
+    state.advisorPayroll = advisorPayroll;
     state.advisorSubscriptions = advisorSubscriptions;
     state.advisorBudgets = advisorBudgets;
     state.categoryMap = new Map();
@@ -1103,6 +1149,9 @@
     }
 
     renderAdvisorNetWorth();
+    renderAdvisorManualBalances();
+    renderAdvisorPayroll();
+    renderAdvisorDebtPlan();
     renderAdvisorSubscriptions();
     renderAdvisorBudgets();
   }
@@ -1116,6 +1165,365 @@
     els.advisorNwTotal.textContent = formatCents(nw.net_worth_cents);
     els.advisorNwTotal.classList.toggle("text-rose", Number(nw.net_worth_cents) < 0);
     els.advisorNwTotal.classList.toggle("text-emerald", Number(nw.net_worth_cents) > 0);
+  }
+
+  function renderAdvisorManualBalances() {
+    if (!els.advisorManualList) return;
+    clearNode(els.advisorManualList);
+
+    const items =
+      state.advisorManualBalances && Array.isArray(state.advisorManualBalances.items)
+        ? state.advisorManualBalances.items
+        : [];
+    if (els.advisorManualCount) {
+      els.advisorManualCount.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
+    }
+
+    if (items.length === 0) {
+      els.advisorManualList.appendChild(
+        createEl(
+          "p",
+          "muted-copy",
+          "No manual assets or loans added yet. Add 401(k), home equity, or loans above to complete your net worth."
+        )
+      );
+      return;
+    }
+
+    for (const item of items) {
+      const row = createEl("div", "card panel-card");
+      row.style.padding = "10px 14px";
+      row.style.display = "flex";
+      row.style.justifyContent = "space-between";
+      row.style.alignItems = "center";
+      row.style.gap = "12px";
+      row.style.flexWrap = "wrap";
+
+      const left = createEl("div");
+      left.style.display = "flex";
+      left.style.alignItems = "center";
+      left.style.gap = "8px";
+      left.style.flexWrap = "wrap";
+      left.appendChild(createEl("span", "panel-title", item.label));
+
+      const isLiability = item.item_class === "liability";
+      left.appendChild(
+        createEl(
+          "span",
+          isLiability ? "pill pill-rose" : "pill pill-emerald",
+          isLiability ? "Liability" : "Asset"
+        )
+      );
+      left.appendChild(createEl("span", "pill pill-muted", formatAccountType(item.item_type)));
+
+      if (Number(item.apr_bps) > 0) {
+        left.appendChild(
+          createEl("span", "mono-subtle", `${(Number(item.apr_bps) / 100).toFixed(2)}% APR`)
+        );
+      }
+      if (Number(item.min_payment_cents) > 0) {
+        left.appendChild(
+          createEl("span", "mono-subtle money", `Min ${formatCents(item.min_payment_cents)}/mo`)
+        );
+      }
+
+      const right = createEl("div");
+      right.style.display = "flex";
+      right.style.alignItems = "center";
+      right.style.gap = "10px";
+      right.appendChild(
+        createEl(
+          "span",
+          isLiability ? "cat-amount money text-rose" : "cat-amount money text-emerald",
+          formatCents(item.balance_cents)
+        )
+      );
+
+      const removeBtn = createEl("button", "btn btn-ghost btn-sm", "Remove");
+      removeBtn.type = "button";
+      removeBtn.addEventListener("click", () => {
+        handleManualBalanceDelete(item.item_id, item.label);
+      });
+      right.appendChild(removeBtn);
+
+      row.appendChild(left);
+      row.appendChild(right);
+      els.advisorManualList.appendChild(row);
+    }
+  }
+
+  function renderAdvisorPayroll() {
+    if (!els.advisorPayrollBadge || !els.advisorPayrollSummary) return;
+    const profile = state.advisorPayroll && state.advisorPayroll.profile;
+    const h = state.advisorHealth;
+
+    if (!profile) {
+      els.advisorPayrollBadge.className = "pill pill-muted";
+      els.advisorPayrollBadge.textContent = "Not Configured";
+      els.advisorPayrollSummary.hidden = true;
+      return;
+    }
+
+    els.advisorPayrollBadge.className = "pill pill-emerald";
+    els.advisorPayrollBadge.textContent = formatAccountType(profile.cadence || "biweekly");
+    els.advisorPayrollSummary.hidden = false;
+
+    if (els.advisorTrueSavingsRate) {
+      els.advisorTrueSavingsRate.textContent =
+        h && typeof h.true_savings_rate_pct === "number" ? `${h.true_savings_rate_pct}%` : "\u2014";
+    }
+    if (els.advisorPretaxSavings) {
+      els.advisorPretaxSavings.textContent =
+        h && typeof h.pretax_savings_monthly_cents === "number"
+          ? `${formatCents(h.pretax_savings_monthly_cents)}/mo`
+          : "\u2014";
+    }
+
+    if (els.payrollGross && document.activeElement !== els.payrollGross) {
+      els.payrollGross.value = (Number(profile.gross_pay_cents || 0) / 100).toFixed(2);
+    }
+    if (els.payroll401k && document.activeElement !== els.payroll401k) {
+      els.payroll401k.value = (Number(profile.pre_tax_401k_cents || 0) / 100).toFixed(2);
+    }
+    if (els.payrollHsa && document.activeElement !== els.payrollHsa) {
+      els.payrollHsa.value = (Number(profile.pre_tax_hsa_cents || 0) / 100).toFixed(2);
+    }
+    if (els.payrollCadence && document.activeElement !== els.payrollCadence) {
+      els.payrollCadence.value = profile.cadence || "biweekly";
+    }
+  }
+
+  function getManualLiabilities() {
+    const items =
+      state.advisorManualBalances && Array.isArray(state.advisorManualBalances.items)
+        ? state.advisorManualBalances.items
+        : [];
+    return items.filter(
+      (item) => item.item_class === "liability" && Number(item.balance_cents) > 0
+    );
+  }
+
+  function renderAdvisorDebtPlan() {
+    if (!els.advisorDebtEmpty || !els.advisorDebtResult) return;
+    const liabilities = getManualLiabilities();
+    if (liabilities.length === 0) {
+      els.advisorDebtEmpty.textContent =
+        "Add a liability with APR & minimum payment in Manual Assets & Loans above to compare Avalanche vs. Snowball.";
+      els.advisorDebtEmpty.hidden = false;
+      els.advisorDebtResult.hidden = true;
+      return;
+    }
+
+    const plan = state.advisorDebtPlan;
+    if (!plan) {
+      els.advisorDebtEmpty.textContent = `Ready to compare ${liabilities.length} saved ${liabilities.length === 1 ? "liability" : "liabilities"}. Click Compare Strategies.`;
+      els.advisorDebtEmpty.hidden = false;
+      els.advisorDebtResult.hidden = true;
+      return;
+    }
+
+    els.advisorDebtEmpty.hidden = true;
+    els.advisorDebtResult.hidden = false;
+
+    const av = plan.avalanche || {};
+    const sb = plan.snowball || {};
+    const avMonths = Number(av.months_to_payoff ?? 0);
+    const sbMonths = Number(sb.months_to_payoff ?? 0);
+
+    els.debtAvalancheMonths.textContent = `${avMonths} ${avMonths === 1 ? "mo" : "mos"}`;
+    els.debtAvalancheInterest.textContent = `Interest: ${formatCents(av.total_interest_cents ?? 0)}`;
+    els.debtSnowballMonths.textContent = `${sbMonths} ${sbMonths === 1 ? "mo" : "mos"}`;
+    els.debtSnowballInterest.textContent = `Interest: ${formatCents(sb.total_interest_cents ?? 0)}`;
+
+    const savedCents = Number(plan.interest_saved_by_avalanche_cents ?? 0);
+    els.debtInterestSaved.textContent = formatCents(savedCents);
+    els.debtInterestSaved.classList.toggle("text-emerald", savedCents >= 0);
+    els.debtInterestSaved.classList.toggle("text-rose", savedCents < 0);
+  }
+
+  async function handleManualBalanceAdd(event) {
+    event.preventDefault();
+    const label = (els.manualLabel.value || "").trim();
+    const itemClass = els.manualClass.value || "asset";
+    const itemType = els.manualType.value || "401k";
+    const balanceDollars = Number(els.manualBalance.value);
+    const aprPct = els.manualApr.value === "" ? 0 : Number(els.manualApr.value);
+    const minPaymentDollars =
+      els.manualMinPayment.value === "" ? 0 : Number(els.manualMinPayment.value);
+
+    if (!label) {
+      showToast("Enter a label for the manual balance.", "amber");
+      els.manualLabel.focus();
+      return;
+    }
+    if (!Number.isFinite(balanceDollars) || balanceDollars < 0) {
+      showToast("Enter a non-negative balance.", "amber");
+      els.manualBalance.focus();
+      return;
+    }
+    if (!Number.isFinite(aprPct) || aprPct < 0 || aprPct > 100) {
+      showToast("Enter an APR between 0% and 100%.", "amber");
+      els.manualApr.focus();
+      return;
+    }
+    if (!Number.isFinite(minPaymentDollars) || minPaymentDollars < 0) {
+      showToast("Enter a non-negative minimum payment.", "amber");
+      els.manualMinPayment.focus();
+      return;
+    }
+
+    const balanceCents = Math.round(balanceDollars * 100);
+    const aprBps = Math.round(aprPct * 100);
+    const minPaymentCents = Math.round(minPaymentDollars * 100);
+
+    els.btnManualAdd.disabled = true;
+    els.btnManualAdd.textContent = "Adding\u2026";
+    try {
+      await apiFetch("/api/advisor/manual-balances", {
+        method: "POST",
+        body: {
+          label,
+          item_class: itemClass,
+          item_type: itemType,
+          balance_cents: balanceCents,
+          apr_bps: aprBps,
+          min_payment_cents: minPaymentCents,
+        },
+      });
+      const [manualBalances, netWorth] = await Promise.all([
+        apiFetch("/api/advisor/manual-balances"),
+        apiFetch("/api/advisor/net-worth"),
+      ]);
+      state.advisorManualBalances = manualBalances;
+      state.advisorNetWorth = netWorth;
+      state.advisorDebtPlan = null;
+      els.formManualBalance.reset();
+      renderAdvisorNetWorth();
+      renderAdvisorManualBalances();
+      renderAdvisorDebtPlan();
+      showToast(`Added "${label}" (${formatCents(balanceCents)}).`, "emerald");
+    } catch (err) {
+      showToast(err.message || "Could not save manual balance.", "rose");
+    } finally {
+      els.btnManualAdd.disabled = false;
+      els.btnManualAdd.textContent = "Add";
+    }
+  }
+
+  async function handleManualBalanceDelete(itemId, label) {
+    try {
+      await apiFetch(`/api/advisor/manual-balances/${encodeURIComponent(itemId)}`, {
+        method: "DELETE",
+      });
+      const [manualBalances, netWorth] = await Promise.all([
+        apiFetch("/api/advisor/manual-balances"),
+        apiFetch("/api/advisor/net-worth"),
+      ]);
+      state.advisorManualBalances = manualBalances;
+      state.advisorNetWorth = netWorth;
+      state.advisorDebtPlan = null;
+      renderAdvisorNetWorth();
+      renderAdvisorManualBalances();
+      renderAdvisorDebtPlan();
+      showToast(`Removed "${label}".`, "emerald");
+    } catch (err) {
+      showToast(err.message || "Could not remove manual balance.", "rose");
+    }
+  }
+
+  async function handlePayrollSave(event) {
+    event.preventDefault();
+    const grossDollars = Number(els.payrollGross.value);
+    const k401Dollars = els.payroll401k.value === "" ? 0 : Number(els.payroll401k.value);
+    const hsaDollars = els.payrollHsa.value === "" ? 0 : Number(els.payrollHsa.value);
+    const cadence = els.payrollCadence.value || "biweekly";
+
+    if (!Number.isFinite(grossDollars) || grossDollars <= 0) {
+      showToast("Enter a positive gross paycheck amount.", "amber");
+      els.payrollGross.focus();
+      return;
+    }
+    if (!Number.isFinite(k401Dollars) || k401Dollars < 0) {
+      showToast("Enter a non-negative 401(k) contribution.", "amber");
+      els.payroll401k.focus();
+      return;
+    }
+    if (!Number.isFinite(hsaDollars) || hsaDollars < 0) {
+      showToast("Enter a non-negative HSA contribution.", "amber");
+      els.payrollHsa.focus();
+      return;
+    }
+
+    els.btnPayrollSave.disabled = true;
+    els.btnPayrollSave.textContent = "Saving\u2026";
+    try {
+      await apiFetch("/api/advisor/payroll", {
+        method: "POST",
+        body: {
+          gross_pay_cents: Math.round(grossDollars * 100),
+          pre_tax_401k_cents: Math.round(k401Dollars * 100),
+          pre_tax_hsa_cents: Math.round(hsaDollars * 100),
+          cadence,
+        },
+      });
+      const [payroll, health] = await Promise.all([
+        apiFetch("/api/advisor/payroll"),
+        apiFetch("/api/advisor/health"),
+      ]);
+      state.advisorPayroll = payroll;
+      state.advisorHealth = health;
+      renderAdvisor();
+      showToast("Pre-tax payroll profile saved.", "emerald");
+    } catch (err) {
+      showToast(err.message || "Could not save payroll profile.", "rose");
+    } finally {
+      els.btnPayrollSave.disabled = false;
+      els.btnPayrollSave.textContent = "Save Payroll";
+    }
+  }
+
+  async function handleDebtPlanCompare(event) {
+    event.preventDefault();
+    const liabilities = getManualLiabilities();
+    if (liabilities.length === 0) {
+      state.advisorDebtPlan = null;
+      renderAdvisorDebtPlan();
+      showToast("Add a liability with APR & minimum payment first.", "amber");
+      return;
+    }
+
+    const extraDollars = els.debtExtraPayment.value === "" ? 0 : Number(els.debtExtraPayment.value);
+    if (!Number.isFinite(extraDollars) || extraDollars < 0) {
+      showToast("Enter a non-negative extra monthly payment.", "amber");
+      els.debtExtraPayment.focus();
+      return;
+    }
+
+    const debts = liabilities.map((item) => ({
+      name: item.label,
+      balance_cents: Number(item.balance_cents),
+      apr_bps: Number(item.apr_bps || 0),
+      min_payment_cents: Number(item.min_payment_cents || 0),
+    }));
+
+    els.btnDebtCompare.disabled = true;
+    els.btnDebtCompare.textContent = "Calculating\u2026";
+    try {
+      const comparison = await apiFetch("/api/advisor/debt-plan", {
+        method: "POST",
+        body: {
+          debts,
+          extra_monthly_cents: Math.round(extraDollars * 100),
+        },
+      });
+      state.advisorDebtPlan = comparison;
+      renderAdvisorDebtPlan();
+    } catch (err) {
+      showToast(err.message || "Could not compare debt strategies.", "rose");
+    } finally {
+      els.btnDebtCompare.disabled = false;
+      els.btnDebtCompare.textContent = "Compare Strategies";
+    }
   }
 
   function renderAdvisorSubscriptions() {
@@ -1663,6 +2071,9 @@
     state.review = null;
     state.advisorHealth = null;
     state.advisorNetWorth = null;
+    state.advisorManualBalances = null;
+    state.advisorPayroll = null;
+    state.advisorDebtPlan = null;
     state.advisorSubscriptions = null;
     state.advisorBudgets = null;
     state.advisorPreview = null;
@@ -1677,6 +2088,10 @@
     clearNode(els.advisorRecsList);
     clearNode(els.advisorTopicsList);
     clearNode(els.advisorViolationsList);
+    if (els.advisorManualList) clearNode(els.advisorManualList);
+    if (els.advisorPayrollSummary) els.advisorPayrollSummary.hidden = true;
+    if (els.advisorDebtResult) els.advisorDebtResult.hidden = true;
+    if (els.advisorDebtEmpty) els.advisorDebtEmpty.hidden = false;
     if (els.advisorSubsList) clearNode(els.advisorSubsList);
     if (els.advisorBudgetsList) clearNode(els.advisorBudgetsList);
     if (els.advisorAskFacts) clearNode(els.advisorAskFacts);
@@ -1803,6 +2218,15 @@
     els.btnAdvisorApprove.addEventListener("click", handleAdvisorApprove);
     if (els.formAdvisorAsk) {
       els.formAdvisorAsk.addEventListener("submit", handleAdvisorAsk);
+    }
+    if (els.formManualBalance) {
+      els.formManualBalance.addEventListener("submit", handleManualBalanceAdd);
+    }
+    if (els.formPayrollProfile) {
+      els.formPayrollProfile.addEventListener("submit", handlePayrollSave);
+    }
+    if (els.formDebtPlan) {
+      els.formDebtPlan.addEventListener("submit", handleDebtPlanCompare);
     }
     if (els.formBudgetUpsert) {
       els.formBudgetUpsert.addEventListener("submit", handleBudgetUpsert);

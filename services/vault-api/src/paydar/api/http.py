@@ -38,7 +38,12 @@ from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
 from paydar.ops.backup import create_backup
 from paydar.ops.doctor import run_doctor
-from paydar.store.repos import NewAccount, Repos
+from paydar.store.repos import (
+    NewAccount,
+    NewManualBalance,
+    Repos,
+    UpsertPayrollProfile,
+)
 from paydar.store.vault import Vault
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -111,6 +116,24 @@ class DebtPlanBody(_StrictBody):
 
 class AskBody(_StrictBody):
     question: str = Field(min_length=1, max_length=400)
+
+
+class ManualBalanceBody(_StrictBody):
+    label: str = Field(min_length=1, max_length=120)
+    item_class: Literal["asset", "liability"]
+    item_type: str = Field(min_length=1, max_length=60)
+    balance_cents: int = Field(ge=0)
+    apr_bps: int = Field(ge=0, le=100_000, default=0)
+    min_payment_cents: int = Field(ge=0, default=0)
+
+
+class PayrollProfileBody(_StrictBody):
+    gross_pay_cents: int = Field(gt=0)
+    pre_tax_401k_cents: int = Field(ge=0, default=0)
+    pre_tax_hsa_cents: int = Field(ge=0, default=0)
+    pre_tax_other_cents: int = Field(ge=0, default=0)
+    taxes_withheld_cents: int = Field(ge=0, default=0)
+    cadence: Literal["weekly", "biweekly", "semimonthly", "monthly"] = "biweekly"
 
 
 class _AppState:
@@ -580,6 +603,8 @@ def create_app(  # noqa: PLR0915
             "debt_pct": report.debt_pct,
             "liquid_balance_cents": report.liquid_balance_cents,
             "emergency_runway_months": report.emergency_runway_months,
+            "pretax_savings_monthly_cents": report.pretax_savings_monthly_cents,
+            "true_savings_rate_pct": report.true_savings_rate_pct,
             "recommendations": [
                 {
                     "code": rec.code,
@@ -662,6 +687,105 @@ def create_app(  # noqa: PLR0915
             "net_worth_cents": report.net_worth_cents,
             "accounts": [dataclasses.asdict(a) for a in report.accounts],
         }
+
+    @app.get("/api/advisor/manual-balances")
+    def get_advisor_manual_balances() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.read() as conn:
+                items = Repos(conn).list_manual_balances()
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {"items": [dataclasses.asdict(item) for item in items]}
+
+    @app.post("/api/advisor/manual-balances")
+    def post_advisor_manual_balances(body: ManualBalanceBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.write() as conn:
+                saved = Repos(conn).upsert_manual_balance(
+                    NewManualBalance(
+                        label=body.label,
+                        item_class=body.item_class,
+                        item_type=body.item_type,
+                        balance_cents=body.balance_cents,
+                        apr_bps=body.apr_bps,
+                        min_payment_cents=body.min_payment_cents,
+                    )
+                )
+                vault.append_audit(
+                    conn,
+                    "manual_balance_saved",
+                    subject_id=saved.item_id,
+                    payload={
+                        "item_class": saved.item_class,
+                        "item_type": saved.item_type,
+                        "balance_cents": saved.balance_cents,
+                    },
+                )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return dataclasses.asdict(saved)
+
+    @app.delete("/api/advisor/manual-balances/{item_id}")
+    def delete_advisor_manual_balance(item_id: str) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.write() as conn:
+                deleted = Repos(conn).delete_manual_balance(item_id)
+                if not deleted:
+                    raise HTTPException(status_code=404, detail="Manual balance item not found")
+                vault.append_audit(
+                    conn,
+                    "manual_balance_deleted",
+                    subject_id=item_id,
+                    payload={"item_id": item_id},
+                )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {"deleted": True, "item_id": item_id}
+
+    @app.get("/api/advisor/payroll")
+    def get_advisor_payroll() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.read() as conn:
+                profile = Repos(conn).get_payroll_profile()
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {"profile": dataclasses.asdict(profile) if profile is not None else None}
+
+    @app.post("/api/advisor/payroll")
+    def post_advisor_payroll(body: PayrollProfileBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.write() as conn:
+                saved = Repos(conn).upsert_payroll_profile(
+                    UpsertPayrollProfile(
+                        gross_pay_cents=body.gross_pay_cents,
+                        pre_tax_401k_cents=body.pre_tax_401k_cents,
+                        pre_tax_hsa_cents=body.pre_tax_hsa_cents,
+                        pre_tax_other_cents=body.pre_tax_other_cents,
+                        taxes_withheld_cents=body.taxes_withheld_cents,
+                        cadence=body.cadence,
+                    )
+                )
+                vault.append_audit(
+                    conn,
+                    "payroll_profile_saved",
+                    payload={
+                        "cadence": saved.cadence,
+                        "gross_pay_cents": saved.gross_pay_cents,
+                    },
+                )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return dataclasses.asdict(saved)
 
     @app.get("/api/advisor/subscriptions")
     def get_advisor_subscriptions() -> dict[str, Any]:

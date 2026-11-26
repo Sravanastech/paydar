@@ -7,13 +7,21 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
-from paydar.advisor.engine import compute_financial_health
+from paydar.advisor.engine import (
+    compute_financial_health,
+)
+from paydar.advisor.engine import (
+    monthly_gross_cents as _engine_monthly_gross_cents,
+)
+from paydar.advisor.engine import (
+    monthly_pretax_savings_cents as _engine_monthly_pretax_savings_cents,
+)
 from paydar.insights.safe_to_spend import (
     compute_budget_progress,
     compute_dashboard_insights,
     detect_recurring_bills,
 )
-from paydar.store.repos import Repos, StatementRow, TransactionRow
+from paydar.store.repos import PayrollProfileRow, Repos, StatementRow, TransactionRow
 from paydar.store.vault import Vault
 
 _CENTS_PER_DOLLAR = 100
@@ -177,11 +185,12 @@ def _equivalents_cents(amount_cents: int, cadence_days: int) -> tuple[int, int]:
 
 
 def compute_net_worth(vault: Vault) -> NetWorthReport:
-    """Compute exact integer-cent net worth from latest closing balances of active accounts."""
+    """Compute exact integer-cent net worth from active accounts and manual balances."""
     with vault.read() as conn:
         repos = Repos(conn)
         accounts = repos.list_accounts(active_only=True)
         statements = repos.list_statements()
+        manual_balances = repos.list_manual_balances()
 
     latest_by_account = _latest_statement_by_account(statements)
     account_worths: list[AccountWorth] = []
@@ -208,6 +217,22 @@ def compute_net_worth(vault: Vault) -> NetWorthReport:
         elif acct.account_class == "liability":
             total_liabilities_cents += abs(bal)
 
+    for item in manual_balances:
+        account_worths.append(
+            AccountWorth(
+                account_id=item.item_id,
+                display_label=item.label,
+                account_class=item.item_class,
+                account_type=item.item_type,
+                balance_cents=item.balance_cents,
+                as_of=item.updated_at[:10],
+            )
+        )
+        if item.item_class == "asset":
+            total_assets_cents += item.balance_cents
+        elif item.item_class == "liability":
+            total_liabilities_cents += abs(item.balance_cents)
+
     as_of = (
         max(item.as_of for item in account_worths)
         if account_worths
@@ -220,6 +245,32 @@ def compute_net_worth(vault: Vault) -> NetWorthReport:
         net_worth_cents=total_assets_cents - total_liabilities_cents,
         accounts=tuple(account_worths),
     )
+
+
+def monthly_pretax_savings_cents(profile: PayrollProfileRow) -> int:
+    """Compute exact integer-cent monthly pre-tax 401(k) + HSA savings from payroll profile."""
+    return _engine_monthly_pretax_savings_cents(profile)
+
+
+def monthly_gross_cents(profile: PayrollProfileRow) -> int:
+    """Compute exact integer-cent monthly gross pay from payroll profile."""
+    return _engine_monthly_gross_cents(profile)
+
+
+def list_debt_inputs_from_vault(vault: Vault) -> list[DebtInput]:
+    """Return manual liability balances as DebtInput records for payoff simulation."""
+    with vault.read() as conn:
+        manual_balances = Repos(conn).list_manual_balances()
+    return [
+        DebtInput(
+            name=item.label,
+            balance_cents=item.balance_cents,
+            apr_bps=item.apr_bps,
+            min_payment_cents=item.min_payment_cents,
+        )
+        for item in manual_balances
+        if item.item_class == "liability" and item.balance_cents > 0
+    ]
 
 
 def _group_posted_outflows(

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from paydar.advisor.engine import compute_financial_health
 from paydar.advisor.planner import (
     DebtInput,
     answer_local_question,
@@ -12,10 +13,22 @@ from paydar.advisor.planner import (
     compute_net_worth,
     compute_subscriptions_audit,
     get_budgets_report,
+    list_debt_inputs_from_vault,
+    monthly_gross_cents,
+    monthly_pretax_savings_cents,
     upsert_budget,
 )
 from paydar.crypto.envelope import KdfParams
-from paydar.store.repos import NewAccount, NewIngestionLog, NewStatement, NewTransaction, Repos
+from paydar.store.repos import (
+    NewAccount,
+    NewIngestionLog,
+    NewManualBalance,
+    NewStatement,
+    NewTransaction,
+    PayrollProfileRow,
+    Repos,
+    UpsertPayrollProfile,
+)
 from paydar.store.vault import Vault
 from paydar_contracts.folder import PaydarPaths
 
@@ -537,3 +550,226 @@ def test_answer_local_question_grounds_every_intent_in_exact_vault_numbers(
     fees = answer_local_question(vault, "How much did I pay in fees and interest?")
     assert "$35.00" in fees.answer
     assert "fees_interest_cents=3500" in fees.facts_used
+
+
+# -- 6. Manual Assets, Liabilities & Pre-Tax Payroll Tests --
+
+
+def test_migration_0002_applies_on_init_new_and_unlock(tmp_path: Path) -> None:
+    paths = PaydarPaths(tmp_path / "mig_vault")
+    vault, _ = Vault.init_new(paths, "mig-passphrase-123!", kdf=_FAST_KDF)
+    report = vault.unlock("mig-passphrase-123!")
+    assert report.integrity_ok is True
+    assert report.migrations_applied == []
+
+    with vault.read() as conn:
+        versions = {
+            int(r[0]) for r in conn.execute("SELECT version FROM schema_migrations").fetchall()
+        }
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+    assert 1 in versions
+    assert 2 in versions
+    assert "manual_balances" in tables
+    assert "payroll_profile" in tables
+
+    # Simulate an older v1 vault by dropping v2 tables and schema_migrations entry, then re-unlocking
+    with vault.write() as conn:
+        conn.execute("DROP TABLE manual_balances")
+        conn.execute("DROP TABLE payroll_profile")
+        conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+    vault.lock()
+
+    reopened = Vault.open(paths)
+    unlock_report = reopened.unlock("mig-passphrase-123!")
+    assert unlock_report.migrations_applied == [2]
+    with reopened.read() as conn:
+        assert Repos(conn).list_manual_balances() == []
+        assert Repos(conn).get_payroll_profile() is None
+
+
+def test_manual_balances_update_net_worth_and_preload_debt_inputs(tmp_path: Path) -> None:
+    vault = _new_unlocked_vault(tmp_path)
+    with vault.write() as conn:
+        repos = Repos(conn)
+        _seed_account_and_statement(
+            repos,
+            account_id="acc_chk",
+            display_label="Checking",
+            account_class="asset",
+            account_type="checking",
+            statement_id="stmt_chk_1",
+            file_sha256="sha_chk_1",
+            period_start="2026-03-01",
+            period_end="2026-03-31",
+            closing_balance_cents=500_000,  # $5,000.00
+        )
+        k401 = repos.upsert_manual_balance(
+            NewManualBalance(
+                label="Vanguard 401(k)",
+                item_class="asset",
+                item_type="retirement_401k",
+                balance_cents=8_500_000,  # $85,000.00
+            )
+        )
+        auto_loan = repos.upsert_manual_balance(
+            NewManualBalance(
+                label="Auto Loan",
+                item_class="liability",
+                item_type="auto_loan",
+                balance_cents=1_800_000,  # $18,000.00
+                apr_bps=599,  # 5.99% APR
+                min_payment_cents=35_000,  # $350.00/mo
+            )
+        )
+        # Paid-off zero-balance liability should not preload into debt inputs
+        repos.upsert_manual_balance(
+            NewManualBalance(
+                label="Paid-Off Loan",
+                item_class="liability",
+                item_type="personal_loan",
+                balance_cents=0,
+                apr_bps=999,
+                min_payment_cents=10_000,
+            )
+        )
+
+    nw = compute_net_worth(vault)
+    assert nw.total_assets_cents == 9_000_000  # $5,000 + $85,000
+    assert nw.total_liabilities_cents == 1_800_000  # $18,000
+    assert nw.net_worth_cents == 7_200_000  # $72,000.00
+    by_id = {a.account_id: a for a in nw.accounts}
+    assert by_id[k401.item_id].display_label == "Vanguard 401(k)"
+    assert by_id[k401.item_id].as_of == k401.updated_at[:10]
+    assert by_id[auto_loan.item_id].balance_cents == 1_800_000
+
+    debts = list_debt_inputs_from_vault(vault)
+    assert debts == [
+        DebtInput(
+            name="Auto Loan",
+            balance_cents=1_800_000,
+            apr_bps=599,
+            min_payment_cents=35_000,
+        )
+    ]
+
+    # Verify upsert update and delete
+    with vault.write() as conn:
+        repos = Repos(conn)
+        updated = repos.upsert_manual_balance(
+            NewManualBalance(
+                label="Auto Loan",
+                item_class="liability",
+                item_type="auto_loan",
+                balance_cents=1_750_000,
+                apr_bps=599,
+                min_payment_cents=35_000,
+            ),
+            item_id=auto_loan.item_id,
+        )
+        assert updated.balance_cents == 1_750_000
+        assert repos.delete_manual_balance(k401.item_id) is True
+        assert repos.delete_manual_balance("missing_id") is False
+
+    nw_after = compute_net_worth(vault)
+    assert nw_after.total_assets_cents == 500_000
+    assert nw_after.total_liabilities_cents == 1_750_000
+    assert nw_after.net_worth_cents == -1_250_000
+
+
+def test_payroll_profile_computes_exact_pretax_and_true_savings_rate(tmp_path: Path) -> None:
+    vault = _new_unlocked_vault(tmp_path)
+    with vault.write() as conn:
+        repos = Repos(conn)
+        chk_id, chk_stmt = _seed_account_and_statement(
+            repos,
+            account_id="acc_chk",
+            display_label="Checking",
+            account_class="asset",
+            account_type="checking",
+            statement_id="stmt_pr_chk",
+            file_sha256="sha_pr_chk",
+            period_start="2026-03-01",
+            period_end="2026-03-31",
+            closing_balance_cents=1_200_000,
+        )
+        repos.insert_transactions(
+            [
+                # Net paycheck deposits: $6,500.00
+                NewTransaction(
+                    account_id=chk_id,
+                    statement_id=chk_stmt,
+                    tx_date="2026-03-05",
+                    post_date="2026-03-05",
+                    raw_description="ACME PAYROLL",
+                    normalized_merchant="ACME PAYROLL",
+                    amount_cents=650_000,
+                    dedupe_key="pr-pay",
+                    direction="inflow",
+                    category_id="income_paycheck",
+                    needs_review=False,
+                ),
+                # Total spend: $4,500.00 -> post-tax savings = $2,000.00 (200_000 cents)
+                NewTransaction(
+                    account_id=chk_id,
+                    statement_id=chk_stmt,
+                    tx_date="2026-03-06",
+                    post_date="2026-03-06",
+                    raw_description="RENT",
+                    normalized_merchant="RENT",
+                    amount_cents=-450_000,
+                    dedupe_key="pr-rent",
+                    direction="outflow",
+                    category_id="housing_rent",
+                    needs_review=False,
+                ),
+            ]
+        )
+
+    # Without payroll profile: defaults are 0 and None
+    baseline = compute_financial_health(vault)
+    assert baseline.pretax_savings_monthly_cents == 0
+    assert baseline.true_savings_rate_pct is None
+
+    # Save payroll profile: $5,000 biweekly gross, $750 401k, $150 HSA
+    with vault.write() as conn:
+        saved = Repos(conn).upsert_payroll_profile(
+            UpsertPayrollProfile(
+                gross_pay_cents=500_000,
+                pre_tax_401k_cents=75_000,
+                pre_tax_hsa_cents=15_000,
+                pre_tax_other_cents=10_000,
+                taxes_withheld_cents=110_000,
+                cadence="biweekly",
+            )
+        )
+    assert saved.profile_id == 1
+    assert monthly_pretax_savings_cents(saved) == 195_000  # (90_000 * 26) // 12
+    assert monthly_gross_cents(saved) == 1_083_333  # (500_000 * 26) // 12
+
+    health = compute_financial_health(vault)
+    assert health.pretax_savings_monthly_cents == 195_000
+    # ((max(0, 650_000 - 450_000) + 195_000) * 100) // 1_083_333 == 39_500_000 // 1_083_333 == 36
+    assert health.true_savings_rate_pct == 36
+
+    # Verify all cadences use exact integer math
+    def _profile(cadence: str) -> PayrollProfileRow:
+        return PayrollProfileRow(
+            profile_id=1,
+            gross_pay_cents=100_000,
+            pre_tax_401k_cents=10_000,
+            pre_tax_hsa_cents=2_000,
+            pre_tax_other_cents=0,
+            taxes_withheld_cents=0,
+            cadence=cadence,
+            updated_at="2026-03-31T00:00:00Z",
+        )
+
+    assert monthly_pretax_savings_cents(_profile("monthly")) == 12_000
+    assert monthly_gross_cents(_profile("monthly")) == 100_000
+    assert monthly_pretax_savings_cents(_profile("semimonthly")) == 24_000
+    assert monthly_gross_cents(_profile("semimonthly")) == 200_000
+    assert monthly_pretax_savings_cents(_profile("weekly")) == 52_000
+    assert monthly_gross_cents(_profile("weekly")) == 433_333

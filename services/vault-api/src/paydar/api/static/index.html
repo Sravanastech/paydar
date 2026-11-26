@@ -491,6 +491,140 @@
                 <span id="advisor-nw-total" class="kpi-value money">&mdash;</span>
               </div>
             </div>
+
+            <!-- Manual Assets & Loans -->
+            <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border-subtle);">
+              <div class="panel-header" style="margin-bottom: 10px;">
+                <h3 class="panel-title" style="font-size: 0.95rem;">Manual Assets &amp; Loans</h3>
+                <span id="advisor-manual-count" class="mono-subtle">0 items</span>
+              </div>
+              <form id="form-manual-balance" class="stack-sm" style="margin-bottom: 12px;" novalidate>
+                <div class="field-row" style="grid-template-columns: 1.4fr 0.9fr 1fr 0.9fr 0.7fr 0.9fr auto; align-items: end; gap: 8px;">
+                  <div class="field">
+                    <label for="manual-label">Label</label>
+                    <input id="manual-label" name="label" type="text" maxlength="120" placeholder="e.g., 401(k) or Auto Loan" required>
+                  </div>
+                  <div class="field">
+                    <label for="manual-class">Class</label>
+                    <select id="manual-class" name="item_class" required>
+                      <option value="asset">Asset</option>
+                      <option value="liability">Liability</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="manual-type">Type</label>
+                    <select id="manual-type" name="item_type" required>
+                      <option value="401k">401(k)</option>
+                      <option value="ira">IRA</option>
+                      <option value="hsa">HSA</option>
+                      <option value="brokerage">Brokerage</option>
+                      <option value="home_equity">Home Equity</option>
+                      <option value="vehicle">Vehicle</option>
+                      <option value="auto_loan">Auto Loan</option>
+                      <option value="mortgage">Mortgage</option>
+                      <option value="personal_loan">Personal Loan</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="manual-balance">Balance ($)</label>
+                    <input id="manual-balance" name="balance_dollars" type="number" min="0" step="0.01" placeholder="25000.00" required>
+                  </div>
+                  <div class="field">
+                    <label for="manual-apr">APR %</label>
+                    <input id="manual-apr" name="apr_pct" type="number" min="0" max="100" step="0.01" placeholder="0.00">
+                  </div>
+                  <div class="field">
+                    <label for="manual-min-payment">Min Payment ($)</label>
+                    <input id="manual-min-payment" name="min_payment_dollars" type="number" min="0" step="0.01" placeholder="0.00">
+                  </div>
+                  <button id="btn-manual-add" type="submit" class="btn btn-primary btn-sm">Add</button>
+                </div>
+              </form>
+              <div id="advisor-manual-list" class="stack-sm"></div>
+            </div>
+          </div>
+
+          <!-- Pre-Tax Payroll Profile & Debt Payoff Calculator -->
+          <div class="cockpit-grid">
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Pre-Tax Payroll Profile</h2>
+                <span id="advisor-payroll-badge" class="pill pill-muted">Not Configured</span>
+              </div>
+              <div id="advisor-payroll-summary" class="kpi-strip" style="grid-template-columns: 1fr 1fr; margin-bottom: 14px;" hidden>
+                <div class="meta-tile">
+                  <span class="meta-label">True Savings Rate</span>
+                  <span id="advisor-true-savings-rate" class="kpi-value mono-num text-emerald">&mdash;</span>
+                </div>
+                <div class="meta-tile">
+                  <span class="meta-label">Monthly Pre-Tax Savings</span>
+                  <span id="advisor-pretax-savings" class="kpi-value money text-emerald">&mdash;</span>
+                </div>
+              </div>
+              <form id="form-payroll-profile" class="stack-sm" novalidate>
+                <div class="field-row" style="grid-template-columns: 1fr 1fr; gap: 10px;">
+                  <div class="field">
+                    <label for="payroll-gross">Gross Paycheck ($)</label>
+                    <input id="payroll-gross" name="gross_dollars" type="number" min="0.01" step="0.01" placeholder="4500.00" required>
+                  </div>
+                  <div class="field">
+                    <label for="payroll-cadence">Cadence</label>
+                    <select id="payroll-cadence" name="cadence">
+                      <option value="biweekly">Biweekly</option>
+                      <option value="semimonthly">Semimonthly</option>
+                      <option value="monthly">Monthly</option>
+                      <option value="weekly">Weekly</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field-row" style="grid-template-columns: 1fr 1fr auto; align-items: end; gap: 10px;">
+                  <div class="field">
+                    <label for="payroll-401k">401(k) / check ($)</label>
+                    <input id="payroll-401k" name="pretax_401k_dollars" type="number" min="0" step="0.01" placeholder="600.00">
+                  </div>
+                  <div class="field">
+                    <label for="payroll-hsa">HSA / check ($)</label>
+                    <input id="payroll-hsa" name="pretax_hsa_dollars" type="number" min="0" step="0.01" placeholder="150.00">
+                  </div>
+                  <button id="btn-payroll-save" type="submit" class="btn btn-primary btn-sm">Save Payroll</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card panel-card">
+              <div class="panel-header">
+                <h2 class="panel-title">Debt Payoff Calculator</h2>
+                <span class="pill pill-muted">Avalanche vs. Snowball</span>
+              </div>
+              <form id="form-debt-plan" class="stack-sm" style="margin-bottom: 14px;" novalidate>
+                <div class="field-row" style="grid-template-columns: 1fr auto; align-items: end; gap: 10px;">
+                  <div class="field">
+                    <label for="debt-extra-payment">Extra Monthly Payment ($)</label>
+                    <input id="debt-extra-payment" name="extra_monthly_dollars" type="number" min="0" step="0.01" placeholder="200.00" value="0">
+                  </div>
+                  <button id="btn-debt-compare" type="submit" class="btn btn-primary btn-sm">Compare Strategies</button>
+                </div>
+              </form>
+              <p id="advisor-debt-empty" class="muted-copy" style="margin: 0;">Add a liability with APR &amp; minimum payment in Manual Assets &amp; Loans above to compare Avalanche vs. Snowball.</p>
+              <div id="advisor-debt-result" class="stack-sm" hidden>
+                <div class="kpi-strip" style="grid-template-columns: 1fr 1fr; margin-bottom: 8px;">
+                  <div class="meta-tile">
+                    <span class="meta-label">Avalanche (Highest APR)</span>
+                    <span id="debt-avalanche-months" class="kpi-value mono-num">&mdash;</span>
+                    <span id="debt-avalanche-interest" class="mono-subtle money">Interest: &mdash;</span>
+                  </div>
+                  <div class="meta-tile">
+                    <span class="meta-label">Snowball (Lowest Balance)</span>
+                    <span id="debt-snowball-months" class="kpi-value mono-num">&mdash;</span>
+                    <span id="debt-snowball-interest" class="mono-subtle money">Interest: &mdash;</span>
+                  </div>
+                </div>
+                <div class="meta-tile" style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                  <span class="meta-label" style="margin: 0;">Interest Saved by Avalanche</span>
+                  <span id="debt-interest-saved" class="kpi-value money text-emerald" style="font-size: 1.05rem;">&mdash;</span>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Ask Paydar (100% Offline, Grounded) -->

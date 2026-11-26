@@ -213,6 +213,50 @@ class AuditEventRow:
     entry_hash: str
 
 
+@dataclass(frozen=True, slots=True)
+class ManualBalanceRow:
+    item_id: str
+    label: str
+    item_class: str
+    item_type: str
+    balance_cents: int
+    apr_bps: int
+    min_payment_cents: int
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewManualBalance:
+    label: str
+    item_class: str
+    item_type: str
+    balance_cents: int
+    apr_bps: int = 0
+    min_payment_cents: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PayrollProfileRow:
+    profile_id: int
+    gross_pay_cents: int
+    pre_tax_401k_cents: int
+    pre_tax_hsa_cents: int
+    pre_tax_other_cents: int
+    taxes_withheld_cents: int
+    cadence: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class UpsertPayrollProfile:
+    gross_pay_cents: int
+    pre_tax_401k_cents: int = 0
+    pre_tax_hsa_cents: int = 0
+    pre_tax_other_cents: int = 0
+    taxes_withheld_cents: int = 0
+    cadence: str = "biweekly"
+
+
 def _row_to_category(row: sqlite3.Row) -> CategoryRow:
     return CategoryRow(
         category_id=str(row["category_id"]),
@@ -325,6 +369,32 @@ def _row_to_rule(row: sqlite3.Row) -> CategorizationRuleRow:
         hit_count=int(row["hit_count"]),
         is_active=bool(row["is_active"]),
         created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_manual_balance(row: sqlite3.Row) -> ManualBalanceRow:
+    return ManualBalanceRow(
+        item_id=str(row["item_id"]),
+        label=str(row["label"]),
+        item_class=str(row["item_class"]),
+        item_type=str(row["item_type"]),
+        balance_cents=int(row["balance_cents"]),
+        apr_bps=int(row["apr_bps"]),
+        min_payment_cents=int(row["min_payment_cents"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+def _row_to_payroll_profile(row: sqlite3.Row) -> PayrollProfileRow:
+    return PayrollProfileRow(
+        profile_id=int(row["profile_id"]),
+        gross_pay_cents=int(row["gross_pay_cents"]),
+        pre_tax_401k_cents=int(row["pre_tax_401k_cents"]),
+        pre_tax_hsa_cents=int(row["pre_tax_hsa_cents"]),
+        pre_tax_other_cents=int(row["pre_tax_other_cents"]),
+        taxes_withheld_cents=int(row["taxes_withheld_cents"]),
+        cadence=str(row["cadence"]),
+        updated_at=str(row["updated_at"]),
     )
 
 
@@ -888,3 +958,96 @@ class Repos:
             )
             for r in rows
         ]
+
+    # -- Manual Balances --
+
+    def upsert_manual_balance(
+        self,
+        item: NewManualBalance,
+        *,
+        item_id: str | None = None,
+    ) -> ManualBalanceRow:
+        resolved_id = item_id or new_ulid(self._clock)
+        updated_at = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO manual_balances (
+                item_id, label, item_class, item_type, balance_cents,
+                apr_bps, min_payment_cents, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET
+                label = excluded.label,
+                item_class = excluded.item_class,
+                item_type = excluded.item_type,
+                balance_cents = excluded.balance_cents,
+                apr_bps = excluded.apr_bps,
+                min_payment_cents = excluded.min_payment_cents,
+                updated_at = excluded.updated_at
+            """,
+            (
+                resolved_id,
+                item.label,
+                item.item_class,
+                item.item_type,
+                item.balance_cents,
+                item.apr_bps,
+                item.min_payment_cents,
+                updated_at,
+            ),
+        )
+        row = self._conn.execute(
+            "SELECT * FROM manual_balances WHERE item_id = ?",
+            (resolved_id,),
+        ).fetchone()
+        assert row is not None  # noqa: S101
+        return _row_to_manual_balance(row)
+
+    def list_manual_balances(self) -> list[ManualBalanceRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM manual_balances ORDER BY item_class ASC, label ASC, item_id ASC"
+        ).fetchall()
+        return [_row_to_manual_balance(r) for r in rows]
+
+    def delete_manual_balance(self, item_id: str) -> bool:
+        cursor = self._conn.execute(
+            "DELETE FROM manual_balances WHERE item_id = ?",
+            (item_id,),
+        )
+        return cursor.rowcount > 0
+
+    # -- Payroll Profile --
+
+    def get_payroll_profile(self) -> PayrollProfileRow | None:
+        row = self._conn.execute("SELECT * FROM payroll_profile WHERE profile_id = 1").fetchone()
+        return _row_to_payroll_profile(row) if row is not None else None
+
+    def upsert_payroll_profile(self, profile: UpsertPayrollProfile) -> PayrollProfileRow:
+        updated_at = utc_ts(self._clock.now())
+        self._conn.execute(
+            """
+            INSERT INTO payroll_profile (
+                profile_id, gross_pay_cents, pre_tax_401k_cents, pre_tax_hsa_cents,
+                pre_tax_other_cents, taxes_withheld_cents, cadence, updated_at
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id) DO UPDATE SET
+                gross_pay_cents = excluded.gross_pay_cents,
+                pre_tax_401k_cents = excluded.pre_tax_401k_cents,
+                pre_tax_hsa_cents = excluded.pre_tax_hsa_cents,
+                pre_tax_other_cents = excluded.pre_tax_other_cents,
+                taxes_withheld_cents = excluded.taxes_withheld_cents,
+                cadence = excluded.cadence,
+                updated_at = excluded.updated_at
+            """,
+            (
+                profile.gross_pay_cents,
+                profile.pre_tax_401k_cents,
+                profile.pre_tax_hsa_cents,
+                profile.pre_tax_other_cents,
+                profile.taxes_withheld_cents,
+                profile.cadence,
+                updated_at,
+            ),
+        )
+        saved = self.get_payroll_profile()
+        assert saved is not None  # noqa: S101
+        return saved

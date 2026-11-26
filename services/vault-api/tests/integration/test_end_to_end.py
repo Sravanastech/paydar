@@ -816,3 +816,184 @@ def test_advisor_pro_endpoints_and_backup_api(tmp_path: Path) -> None:  # noqa: 
     assert isinstance(doc["ok"], bool)
     check_names = {c["name"] for c in doc["checks"]}
     assert {"synced_folder", "folder_permissions", "vault_files", "no_plaintext_db"} <= check_names
+
+
+def test_manual_balances_payroll_and_net_worth_api(tmp_path: Path) -> None:  # noqa: PLR0915
+    """Exercise manual balances, payroll profile, net worth, and true savings rate APIs to the exact cent."""
+    paths = PaydarPaths(tmp_path / "cfp_advisor_home")
+    app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
+    client = TestClient(app)
+
+    # All 5 new endpoints return 423 when vault is locked
+    assert client.get("/api/advisor/manual-balances").status_code == 423
+    assert (
+        client.post(
+            "/api/advisor/manual-balances",
+            json={
+                "label": "401(k)",
+                "item_class": "asset",
+                "item_type": "401k",
+                "balance_cents": 100_000,
+            },
+        ).status_code
+        == 423
+    )
+    assert client.delete("/api/advisor/manual-balances/missing-id").status_code == 423
+    assert client.get("/api/advisor/payroll").status_code == 423
+    assert (
+        client.post(
+            "/api/advisor/payroll",
+            json={"gross_pay_cents": 500_000, "cadence": "biweekly"},
+        ).status_code
+        == 423
+    )
+
+    # Init, unlock, create checking account, and import one synthetic statement
+    assert client.post("/api/init", json={"passphrase": "cfp-vault-pass!"}).status_code == 200
+    assert client.post("/api/unlock", json={"passphrase": "cfp-vault-pass!"}).status_code == 200
+    assert (
+        client.post(
+            "/api/accounts",
+            json={
+                "display_label": "SynthBank Checking",
+                "institution_key": "synthbank",
+                "account_type": "checking",
+                "last4": "6789",
+            },
+        ).status_code
+        == 200
+    )
+    shutil.copy2(SYNTHETIC_DIR / "synthbank/checking/2026-07.ofx", paths.inbox / "ck-2026-07.ofx")
+    r_scan = client.post(
+        "/api/inbox/scan",
+        json={"mode": "retain", "auto_create_accounts": False},
+    )
+    assert r_scan.status_code == 200
+    assert r_scan.json()["rows_inserted"] > 0
+
+    # Baseline net worth & health before manual items or payroll
+    r_nw0 = client.get("/api/advisor/net-worth")
+    assert r_nw0.status_code == 200
+    nw0 = r_nw0.json()
+    base_assets = nw0["total_assets_cents"]
+    base_liabilities = nw0["total_liabilities_cents"]
+    assert base_assets == 950103
+    assert base_liabilities == 0
+    assert nw0["net_worth_cents"] == 950103
+
+    r_h0 = client.get("/api/advisor/health")
+    assert r_h0.status_code == 200
+    h0 = r_h0.json()
+    assert h0["pretax_savings_monthly_cents"] == 0
+    assert h0["true_savings_rate_pct"] is None
+
+    # Empty manual balances & payroll profile
+    assert client.get("/api/advisor/manual-balances").json() == {"items": []}
+    assert client.get("/api/advisor/payroll").json() == {"profile": None}
+
+    # POST manual asset + manual liability
+    r_asset = client.post(
+        "/api/advisor/manual-balances",
+        json={
+            "label": "Employer 401(k)",
+            "item_class": "asset",
+            "item_type": "401k",
+            "balance_cents": 12_500_000,
+        },
+    )
+    assert r_asset.status_code == 200
+    asset_row = r_asset.json()
+    assert asset_row["label"] == "Employer 401(k)"
+    assert asset_row["balance_cents"] == 12_500_000
+
+    r_loan = client.post(
+        "/api/advisor/manual-balances",
+        json={
+            "label": "Auto Loan",
+            "item_class": "liability",
+            "item_type": "auto_loan",
+            "balance_cents": 1_800_000,
+            "apr_bps": 650,
+            "min_payment_cents": 42_500,
+        },
+    )
+    assert r_loan.status_code == 200
+    loan_row = r_loan.json()
+    assert loan_row["apr_bps"] == 650
+    assert loan_row["min_payment_cents"] == 42_500
+
+    # GET manual balances lists both
+    r_mb = client.get("/api/advisor/manual-balances")
+    assert r_mb.status_code == 200
+    assert len(r_mb.json()["items"]) == 2
+
+    # Net worth reflects manual asset & liability to the exact cent
+    r_nw1 = client.get("/api/advisor/net-worth")
+    assert r_nw1.status_code == 200
+    nw1 = r_nw1.json()
+    assert nw1["total_assets_cents"] == base_assets + 12_500_000
+    assert nw1["total_liabilities_cents"] == base_liabilities + 1_800_000
+    assert nw1["net_worth_cents"] == (base_assets + 12_500_000) - (base_liabilities + 1_800_000)
+
+    # DELETE manual liability -> 200, second delete -> 404, net worth updates to exact cent
+    r_del = client.delete(f"/api/advisor/manual-balances/{loan_row['item_id']}")
+    assert r_del.status_code == 200
+    assert r_del.json() == {"deleted": True, "item_id": loan_row["item_id"]}
+    assert client.delete(f"/api/advisor/manual-balances/{loan_row['item_id']}").status_code == 404
+
+    r_nw2 = client.get("/api/advisor/net-worth")
+    assert r_nw2.status_code == 200
+    nw2 = r_nw2.json()
+    assert nw2["total_assets_cents"] == base_assets + 12_500_000
+    assert nw2["total_liabilities_cents"] == base_liabilities
+    assert nw2["net_worth_cents"] == base_assets + 12_500_000
+
+    # POST / GET payroll profile & verify /api/advisor/health true_savings_rate_pct to the exact cent
+    r_pay_post = client.post(
+        "/api/advisor/payroll",
+        json={
+            "gross_pay_cents": 500_000,
+            "pre_tax_401k_cents": 75_000,
+            "pre_tax_hsa_cents": 15_000,
+            "cadence": "biweekly",
+        },
+    )
+    assert r_pay_post.status_code == 200
+    pay_saved = r_pay_post.json()
+    assert pay_saved["gross_pay_cents"] == 500_000
+    assert pay_saved["pre_tax_401k_cents"] == 75_000
+    assert pay_saved["pre_tax_hsa_cents"] == 15_000
+    assert pay_saved["cadence"] == "biweekly"
+
+    r_pay_get = client.get("/api/advisor/payroll")
+    assert r_pay_get.status_code == 200
+    assert r_pay_get.json()["profile"]["gross_pay_cents"] == 500_000
+
+    expected_pretax_monthly = ((75_000 + 15_000) * 26) // 12  # 195_000
+    expected_gross_monthly = (500_000 * 26) // 12  # 1_083_333
+    r_h1 = client.get("/api/advisor/health")
+    assert r_h1.status_code == 200
+    h1 = r_h1.json()
+    assert h1["pretax_savings_monthly_cents"] == expected_pretax_monthly
+    expected_post_tax_savings = max(0, h1["savings_cents"])
+    expected_true_rate = ((expected_post_tax_savings + expected_pretax_monthly) * 100) // max(
+        1, expected_gross_monthly
+    )
+    assert h1["true_savings_rate_pct"] == expected_true_rate
+
+    # Verify audit events & hash chain integrity
+    assert client.post("/api/lock").status_code == 200
+    vault = Vault.open(paths)
+    vault.unlock("cfp-vault-pass!")
+    try:
+        assert vault.verify_chain() == (True, None)
+        with vault.read() as conn:
+            events = [
+                str(r["event_type"])
+                for r in conn.execute("SELECT event_type FROM audit_events").fetchall()
+            ]
+        assert "manual_balance_saved" in events
+        assert "manual_balance_deleted" in events
+        assert "payroll_profile_saved" in events
+    finally:
+        vault.lock()

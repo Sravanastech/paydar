@@ -17,10 +17,14 @@ from paydar.ledger.models import (
     TransferStatus,
     TxStatus,
 )
-from paydar.store.repos import AccountRow, Repos, TransactionRow
+from paydar.store.repos import AccountRow, PayrollProfileRow, Repos, TransactionRow
 from paydar.store.vault import Vault
 
 _PCT_SCALE = 100
+_MONTHS_PER_YEAR = 12
+_SEMIMONTHLY_PER_MONTH = 2
+_BIWEEKLY_PER_YEAR = 26
+_WEEKLY_PER_YEAR = 52
 _WANTS_TARGET_PCT = 30
 _SAVINGS_TARGET_PCT = 20
 _EMERGENCY_MIN_MONTHS = 3
@@ -103,6 +107,32 @@ class FinancialHealthReport:
     health_score: int
     recommendations: tuple[Recommendation, ...]
     tier1_research_topics: tuple[ResearchTopic, ...]
+    pretax_savings_monthly_cents: int = 0
+    true_savings_rate_pct: int | None = None
+
+
+def _monthly_from_cadence(per_check_cents: int, cadence: str) -> int:
+    """Convert a per-paycheck integer-cent amount to monthly integer cents."""
+    if cadence == "monthly":
+        return per_check_cents
+    if cadence == "semimonthly":
+        return per_check_cents * _SEMIMONTHLY_PER_MONTH
+    if cadence == "biweekly":
+        return (per_check_cents * _BIWEEKLY_PER_YEAR) // _MONTHS_PER_YEAR
+    if cadence == "weekly":
+        return (per_check_cents * _WEEKLY_PER_YEAR) // _MONTHS_PER_YEAR
+    raise ValueError(f"unsupported payroll cadence: {cadence!r}")
+
+
+def monthly_pretax_savings_cents(profile: PayrollProfileRow) -> int:
+    """Compute exact integer-cent monthly pre-tax 401(k) + HSA savings from payroll profile."""
+    per_check = profile.pre_tax_401k_cents + profile.pre_tax_hsa_cents
+    return _monthly_from_cadence(per_check, profile.cadence)
+
+
+def monthly_gross_cents(profile: PayrollProfileRow) -> int:
+    """Compute exact integer-cent monthly gross pay from payroll profile."""
+    return _monthly_from_cadence(profile.gross_pay_cents, profile.cadence)
 
 
 def _int_pct(part_cents: int, total_cents: int) -> int:
@@ -331,6 +361,7 @@ def _build_research_topics(
 @dataclass(frozen=True, slots=True)
 class _MonthlyTotals:
     income_cents: int
+    net_spend_cents: int
     needs_cents: int
     wants_cents: int
     savings_cents: int
@@ -345,7 +376,7 @@ def _aggregate_latest_month(
     recon_by_statement: Mapping[str, str],
 ) -> _MonthlyTotals:
     if not transactions:
-        return _MonthlyTotals(0, 0, 0, 0, 0, 0)
+        return _MonthlyTotals(0, 0, 0, 0, 0, 0, 0)
 
     latest_tx_date = max(date.fromisoformat(t.tx_date) for t in transactions)
     last_day = calendar.monthrange(latest_tx_date.year, latest_tx_date.month)[1]
@@ -380,6 +411,7 @@ def _aggregate_latest_month(
     savings_cents = (cashflow.income_cents - cashflow.net_spend_cents) + explicit_savings_cents
     return _MonthlyTotals(
         income_cents=cashflow.income_cents,
+        net_spend_cents=cashflow.net_spend_cents,
         needs_cents=needs_cents,
         wants_cents=wants_cents,
         savings_cents=savings_cents,
@@ -396,6 +428,7 @@ def compute_financial_health(vault: Vault) -> FinancialHealthReport:
         categories = repos.list_categories(active_only=False)
         statements = repos.list_statements()
         transactions = repos.list_transactions()
+        payroll_profile = repos.get_payroll_profile()
 
     accounts_by_id = {a.account_id: a for a in accounts}
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}
@@ -465,6 +498,16 @@ def compute_financial_health(vault: Vault) -> FinancialHealthReport:
         emergency_runway_months=emergency_runway_months,
     )
 
+    pretax_savings_monthly = 0
+    true_savings_rate_pct: int | None = None
+    if payroll_profile is not None:
+        pretax_savings_monthly = monthly_pretax_savings_cents(payroll_profile)
+        gross_monthly = monthly_gross_cents(payroll_profile)
+        post_tax_savings = max(0, totals.income_cents - totals.net_spend_cents)
+        true_savings_rate_pct = ((post_tax_savings + pretax_savings_monthly) * _PCT_SCALE) // max(
+            1, gross_monthly
+        )
+
     return FinancialHealthReport(
         as_of=as_of_date.isoformat(),
         income_cents=totals.income_cents,
@@ -482,4 +525,6 @@ def compute_financial_health(vault: Vault) -> FinancialHealthReport:
         health_score=health_score,
         recommendations=recommendations,
         tier1_research_topics=tier1_research_topics,
+        pretax_savings_monthly_cents=pretax_savings_monthly,
+        true_savings_rate_pct=true_savings_rate_pct,
     )
