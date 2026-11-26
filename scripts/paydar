@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+PAYDAR_REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+DEFAULT_HOME="$(cd "$PAYDAR_REPO/../.." && pwd)/Paydar-Home"
+
+export PAYDAR_HOME="${PAYDAR_HOME:-$DEFAULT_HOME}"
+
+exec "$PAYDAR_REPO/.venv/bin/paydar" "$@"
