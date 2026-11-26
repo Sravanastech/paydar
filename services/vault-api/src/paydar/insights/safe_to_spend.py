@@ -513,7 +513,9 @@ def _compute_cashflow_breakdown(
             else:
                 expenses_cents += spend_delta
 
-    net_cash_flow_cents = (salary_cents + other_income_cents) - (expenses_cents + p2p_net_cents)
+    net_cash_flow_cents = (salary_cents + other_income_cents) - (
+        expenses_cents + max(0, p2p_net_cents)
+    )
     return CashFlowBreakdown(
         salary_cents=salary_cents,
         other_income_cents=other_income_cents,

@@ -15,6 +15,8 @@ from paydar.ledger.models import (
 )
 from paydar.ledger.money import user_cents
 
+_P2P_CATEGORY_IDS = frozenset({"p2p_zelle", "p2p_venmo", "p2p_cashapp_paypal", "p2p_reimbursement"})
+
 
 def summarise(
     lines: Iterable[EffectiveLine],
@@ -26,7 +28,8 @@ def summarise(
 ) -> CashFlowSummary:
     """Aggregate cash flow in exact integer cents over [start, end]."""
     income_cents = 0
-    net_spend_cents = 0
+    non_p2p_spend_cents = 0
+    p2p_net_cents = 0
     unmatched_transfer_cents = 0
     matched_transfer_lines = 0
     untrusted_line_count = 0
@@ -54,21 +57,19 @@ def summarise(
                 matched_transfer_lines += 1
             else:
                 unmatched_transfer_cents += signed_user
-        elif line.direction is Direction.INFLOW:
-            if line.group_key in ("income", "unassigned"):
-                income_cents += signed_user
-            else:
-                # Non-income inflows (e.g. P2P Zelle/Venmo splits received back or refunds)
-                # net against their category spend rather than inflating earned income.
-                spend_delta = -signed_user
-                net_spend_cents += spend_delta
-                key = (line.category_id, line.group_key)
-                category_totals[key] = category_totals.get(key, 0) + spend_delta
-        elif line.direction in (Direction.OUTFLOW, Direction.CONTRA_EXPENSE):
+        elif line.direction is Direction.INFLOW and line.group_key in ("income", "unassigned"):
+            income_cents += signed_user
+        elif line.direction in (Direction.INFLOW, Direction.OUTFLOW, Direction.CONTRA_EXPENSE):
             spend_delta = -signed_user
-            net_spend_cents += spend_delta
+            if line.category_id in _P2P_CATEGORY_IDS:
+                p2p_net_cents += spend_delta
+            else:
+                non_p2p_spend_cents += spend_delta
             key = (line.category_id, line.group_key)
             category_totals[key] = category_totals.get(key, 0) + spend_delta
+
+    # Incoming P2P surplus (received > sent) never erases real non-P2P expenses.
+    net_spend_cents = non_p2p_spend_cents + max(0, p2p_net_cents)
 
     by_category = tuple(
         CategorySpend(category_id=cat_id, group_key=grp_key, net_spend_cents=spend)
