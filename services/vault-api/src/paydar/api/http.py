@@ -18,9 +18,9 @@ from paydar_contracts.parse import AccountType, InboxMode
 from pydantic import BaseModel, ConfigDict, Field
 
 from paydar.advisor.engine import compute_financial_health
+from paydar.advisor.local_llm import OllamaClient, ask_paydar
 from paydar.advisor.planner import (
     DebtInput,
-    answer_local_question,
     compare_debt_strategies,
     compute_net_worth,
     compute_subscriptions_audit,
@@ -28,6 +28,11 @@ from paydar.advisor.planner import (
     upsert_budget,
 )
 from paydar.advisor.privacy import CoarsenMode, build_outbound_payload
+from paydar.advisor.transactions import (
+    export_transactions_csv,
+    query_transactions,
+    update_transaction,
+)
 from paydar.categorize.rules import apply_correction_and_learn, reapply_categorization
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
@@ -116,6 +121,22 @@ class DebtPlanBody(_StrictBody):
 
 class AskBody(_StrictBody):
     question: str = Field(min_length=1, max_length=400)
+    use_ollama: bool = True
+
+
+class UpdateTransactionBody(_StrictBody):
+    category_id: str | None = None
+    note: str | None = None
+    is_reimbursable: bool | None = None
+    create_rule: bool = False
+
+
+class ExportTransactionsBody(_StrictBody):
+    q: str = ""
+    account_id: str | None = None
+    category_id: str | None = None
+    period: str | None = None
+    direction: str | None = None
 
 
 class ManualBalanceBody(_StrictBody):
@@ -856,18 +877,115 @@ def create_app(  # noqa: PLR0915
             "months_saved_by_avalanche": comparison.months_saved_by_avalanche,
         }
 
+    @app.get("/api/transactions")
+    def get_transactions(  # noqa: PLR0913, PLR0917
+        q: str = "",
+        account_id: str | None = None,
+        category_id: str | None = None,
+        period: str | None = None,
+        direction: str | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            page = query_transactions(
+                vault,
+                q=q,
+                account_id=account_id,
+                category_id=category_id,
+                period=period,
+                direction=direction,
+                limit=limit,
+                offset=offset,
+            )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+        return {
+            "items": [dataclasses.asdict(item) for item in page.items],
+            "total_count": page.total_count,
+            "filtered_net_cents": page.filtered_net_cents,
+        }
+
+    @app.patch("/api/transactions/{tx_id}")
+    def patch_transaction(tx_id: str, body: UpdateTransactionBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            tx_view, rule_id, retroactive_count = update_transaction(
+                vault,
+                tx_id,
+                category_id=body.category_id,
+                note=body.note,
+                is_reimbursable=body.is_reimbursable,
+                create_rule=body.create_rule,
+            )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "transaction": dataclasses.asdict(tx_view),
+            "rule_id": rule_id,
+            "retroactive_count": retroactive_count,
+        }
+
+    @app.post("/api/transactions/export")
+    def post_transactions_export(body: ExportTransactionsBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            export_path, count = export_transactions_csv(
+                vault,
+                paths,
+                q=body.q,
+                account_id=body.account_id,
+                category_id=body.category_id,
+                period=body.period,
+                direction=body.direction,
+            )
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "filename": export_path.name,
+            "export_path": str(export_path),
+            "row_count": count,
+        }
+
+    @app.get("/api/advisor/ollama-status")
+    def get_advisor_ollama_status() -> dict[str, Any]:
+        state.require_unlocked()
+        status = OllamaClient().check_status()
+        return {
+            "available": status.available,
+            "model": status.model,
+            "installed_models": list(status.installed_models),
+            "model_installed": status.model_installed,
+            "error": status.error,
+        }
+
     @app.post("/api/advisor/ask")
     def post_advisor_ask(body: AskBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
-            result = answer_local_question(vault, body.question)
+            result = ask_paydar(vault, body.question, use_ollama=body.use_ollama)
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
 
         return {
             "answer": result.answer,
             "facts_used": list(result.facts_used),
-            "offline": result.offline,
+            "engine": result.engine,
+            "model": result.model,
+            "grounded": result.grounded,
+            "ungrounded_numbers": list(result.ungrounded_numbers),
+            "fallback_reason": result.fallback_reason,
+            "offline": True,
         }
 
     @app.post("/api/ops/backup")

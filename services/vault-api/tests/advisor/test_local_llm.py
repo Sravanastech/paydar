@@ -1,0 +1,378 @@
+"""Offline unit tests for local Ollama client, ADR-11 grounding gate, and Ask Paydar."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from urllib.error import URLError
+
+import pytest
+from paydar.advisor.local_llm import (
+    AskPaydarResult,
+    NumberGrounder,
+    OllamaClient,
+    OllamaConfig,
+    OllamaError,
+    ask_paydar,
+    build_ledger_fact_sheet,
+    verify_number_grounding,
+)
+from paydar.crypto.envelope import KdfParams
+from paydar.store.repos import (
+    NewAccount,
+    NewIngestionLog,
+    NewStatement,
+    NewTransaction,
+    Repos,
+)
+from paydar.store.vault import Vault
+from paydar_contracts.folder import PaydarPaths
+
+_FAST_KDF = KdfParams.TEST
+
+
+def _new_seeded_vault(tmp_path: Path) -> Vault:
+    paths = PaydarPaths(tmp_path / "paydar_vault")
+    vault, _ = Vault.init_new(paths, "local-llm-passphrase-123!", kdf=_FAST_KDF)
+    vault.unlock("local-llm-passphrase-123!")
+    with vault.write() as conn:
+        repos = Repos(conn)
+        repos.create_account(
+            NewAccount(
+                account_id="acc_chk_001",
+                display_label="Primary Checking",
+                institution_key="chase",
+                account_class="asset",
+                account_type="checking",
+            )
+        )
+        repos.upsert_ingestion_log(
+            NewIngestionLog(
+                file_sha256="sha_chk_mar",
+                source_name_hint="chk_mar.ofx",
+                status="imported",
+            )
+        )
+        repos.create_statement(
+            NewStatement(
+                statement_id="stmt_chk_mar",
+                account_id="acc_chk_001",
+                file_sha256="sha_chk_mar",
+                period_start="2026-03-01",
+                period_end="2026-03-31",
+                opening_balance_cents=350_000,
+                closing_balance_cents=500_000,
+                balance_source="statement",
+                recon_status="reconciled",
+            )
+        )
+        repos.insert_transactions(
+            [
+                NewTransaction(
+                    tx_id="tx_pay_1",
+                    statement_id="stmt_chk_mar",
+                    account_id="acc_chk_001",
+                    tx_date="2026-03-15",
+                    post_date="2026-03-15",
+                    raw_description="ACME CORP PAYROLL",
+                    normalized_merchant="ACME CORP",
+                    amount_cents=400_000,
+                    direction="inflow",
+                    category_id="income_paycheck",
+                    status="posted",
+                    dedupe_key="dk_pay_1",
+                ),
+                NewTransaction(
+                    tx_id="tx_rent_1",
+                    statement_id="stmt_chk_mar",
+                    account_id="acc_chk_001",
+                    tx_date="2026-03-02",
+                    post_date="2026-03-02",
+                    raw_description="CITY APARTMENTS RENT",
+                    normalized_merchant="CITY APARTMENTS",
+                    amount_cents=-180_000,
+                    direction="outflow",
+                    category_id="housing_rent",
+                    status="posted",
+                    dedupe_key="dk_rent_1",
+                ),
+                NewTransaction(
+                    tx_id="tx_dine_1",
+                    statement_id="stmt_chk_mar",
+                    account_id="acc_chk_001",
+                    tx_date="2026-03-18",
+                    post_date="2026-03-18",
+                    raw_description="STREAMING PLUS",
+                    normalized_merchant="STREAMING PLUS",
+                    amount_cents=-20_000,
+                    direction="outflow",
+                    category_id="ent_streaming",
+                    status="posted",
+                    dedupe_key="dk_dine_1",
+                ),
+            ]
+        )
+    return vault
+
+
+class _FakeHttpResponse:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self) -> _FakeHttpResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class _StubOllamaClient(OllamaClient):
+    """Offline stub client that returns a predetermined response or raises an error."""
+
+    def __init__(
+        self,
+        *,
+        response: str = "",
+        error: Exception | None = None,
+        config: OllamaConfig | None = None,
+    ) -> None:
+        super().__init__(config=config)
+        self._response = response
+        self._error = error
+        self.calls: list[tuple[str, str]] = []
+
+    def chat(self, system_prompt: str, user_prompt: str) -> str:
+        self.calls.append((system_prompt, user_prompt))
+        if self._error is not None:
+            raise self._error
+        return self._response
+
+
+# -- 1. OllamaConfig Loopback Security Invariant --
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://api.openai.com",
+        "https://api.openai.com/v1",
+        "http://192.168.1.5:11434",
+        "http://evil.com",
+        "http://10.0.0.1:11434",
+        "ftp://localhost:11434",
+        "file:///etc/passwd",
+        "not-a-url",
+    ],
+)
+def test_ollama_config_rejects_non_loopback_or_invalid_urls(bad_url: str) -> None:
+    with pytest.raises(ValueError):
+        OllamaConfig(base_url=bad_url)
+
+
+@pytest.mark.parametrize(
+    "good_url",
+    [
+        "http://127.0.0.1:11434",
+        "http://localhost:11434",
+        "https://localhost:11434",
+        "http://[::1]:11434",
+    ],
+)
+def test_ollama_config_accepts_loopback_hosts(good_url: str) -> None:
+    cfg = OllamaConfig(base_url=good_url)
+    assert cfg.base_url == good_url
+
+
+# -- 2. OllamaClient ADR-10 Payload & Status Tests (Mocked urlopen, Zero Sockets) --
+
+
+def test_ollama_client_chat_enforces_adr10_and_strips_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_urlopen(req: Any, timeout: int) -> _FakeHttpResponse:
+        captured["url"] = req.full_url
+        captured["timeout"] = timeout
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _FakeHttpResponse(
+            {
+                "thinking": "secret chain of thought",
+                "message": {
+                    "role": "assistant",
+                    "thinking": "nested hidden thought",
+                    "content": "  Your Safe-to-Spend is $5,000.00.  ",
+                },
+            }
+        )
+
+    monkeypatch.setattr("paydar.advisor.local_llm.urlopen", fake_urlopen)
+    client = OllamaClient(OllamaConfig(model="gemma4:e4b-it-qat", num_ctx=8192, timeout_seconds=15))
+    reply = client.chat("system prompt", "user prompt")
+
+    assert reply == "Your Safe-to-Spend is $5,000.00."
+    assert captured["url"] == "http://127.0.0.1:11434/api/chat"
+    assert captured["timeout"] == 15
+    assert captured["body"]["stream"] is False
+    assert captured["body"]["think"] is False
+    assert captured["body"]["options"] == {"temperature": 0, "num_ctx": 8192}
+    assert captured["body"]["model"] == "gemma4:e4b-it-qat"
+
+
+def test_ollama_client_check_status_available_and_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_tags_ok(req: Any, timeout: int) -> _FakeHttpResponse:
+        assert req.full_url == "http://127.0.0.1:11434/api/tags"
+        assert timeout == 2
+        return _FakeHttpResponse(
+            {"models": [{"name": "gemma4:e4b-it-qat"}, {"name": "llama3.2:latest"}]}
+        )
+
+    monkeypatch.setattr("paydar.advisor.local_llm.urlopen", fake_tags_ok)
+    client = OllamaClient()
+    status = client.check_status()
+    assert status.available is True
+    assert status.model_installed is True
+    assert status.installed_models == ("gemma4:e4b-it-qat", "llama3.2:latest")
+    assert status.error is None
+
+    def fake_tags_down(req: Any, timeout: int) -> _FakeHttpResponse:
+        raise URLError("connection refused")
+
+    monkeypatch.setattr("paydar.advisor.local_llm.urlopen", fake_tags_down)
+    down_status = client.check_status()
+    assert down_status.available is False
+    assert down_status.model_installed is False
+    assert down_status.installed_models == ()
+    assert down_status.error is not None
+
+
+# -- 3. ADR-11 Number-Grounding Gate Tests --
+
+
+def test_verify_number_grounding_passes_when_all_figures_match_facts() -> None:
+    facts = (
+        "Safe-to-Spend: $5,000.00",
+        "50/30/20 latest month (income $4,000.00): needs 45% ($1,800.00), wants 5% ($200.00), savings 50% ($2,000.00)",
+    )
+    answer = (
+        "Your Safe-to-Spend is $5,000.00 (or $5,000) and your savings rate is 50% "
+        "on $4,000.00 of income."
+    )
+    ok, ungrounded = verify_number_grounding(answer, facts)
+    assert ok is True
+    assert ungrounded == ()
+
+
+def test_verify_number_grounding_rejects_hallucinated_currency_and_percent() -> None:
+    facts = (
+        "Safe-to-Spend: $5,000.00",
+        "Savings rate: 50%",
+    )
+    answer_bad_dollar = "You can safely spend $9,999.00 right now."
+    ok_dollar, ungrounded_dollar = verify_number_grounding(answer_bad_dollar, facts)
+    assert ok_dollar is False
+    assert ungrounded_dollar == ("$9,999.00",)
+
+    answer_bad_pct = "Your savings rate jumped to 99% this month."
+    ok_pct, ungrounded_pct = verify_number_grounding(answer_bad_pct, facts)
+    assert ok_pct is False
+    assert ungrounded_pct == ("99%",)
+
+
+def test_number_grounder_does_not_conflate_dollars_and_percentages() -> None:
+    facts = ("Fees and interest: $20.00",)
+    ok, ungrounded = NumberGrounder().verify("Your savings rate is 20%.", facts)
+    assert ok is False
+    assert ungrounded == ("20%",)
+
+
+def test_number_grounder_rejects_truncated_cents() -> None:
+    facts = ("Safe-to-Spend: $1,234.56",)
+    ok, ungrounded = verify_number_grounding("Safe-to-Spend is $1,234.", facts)
+    assert ok is False
+    assert ungrounded == ("$1,234",)
+
+
+# -- 4. Fact Sheet & Ask Paydar End-to-End Offline Tests --
+
+
+def test_build_ledger_fact_sheet_contains_exact_figures_and_no_account_ids(
+    tmp_path: Path,
+) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    text, facts = build_ledger_fact_sheet(vault, "How is my cash flow?")
+
+    assert "Safe-to-Spend: $5,000.00" in facts
+    assert "$4,000.00" in text
+    assert "$2,000.00" in text
+    assert "acc_chk_001" not in text
+
+
+def test_ask_paydar_deterministic_mode_skips_ollama(tmp_path: Path) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    stub = _StubOllamaClient(response="Should never be called")
+
+    result = ask_paydar(vault, "What is my safe to spend?", use_ollama=False, client=stub)
+
+    assert isinstance(result, AskPaydarResult)
+    assert result.engine == "deterministic"
+    assert result.model is None
+    assert result.grounded is True
+    assert result.ungrounded_numbers == ()
+    assert result.fallback_reason is None
+    assert "$5,000.00" in result.answer
+    assert stub.calls == []
+
+
+def test_ask_paydar_with_grounded_stub_llm_returns_ollama_engine(tmp_path: Path) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    stub = _StubOllamaClient(
+        response=(
+            "Your Safe-to-Spend is $5,000.00, with $4,000.00 in income and a 50% savings rate."
+        )
+    )
+
+    result = ask_paydar(vault, "What is my safe to spend?", use_ollama=True, client=stub)
+
+    assert result.engine == "ollama"
+    assert result.model == stub.config.model
+    assert result.grounded is True
+    assert result.ungrounded_numbers == ()
+    assert result.fallback_reason is None
+    assert "$5,000.00" in result.answer
+    assert len(stub.calls) == 1
+
+
+def test_ask_paydar_rejects_hallucinating_llm_and_falls_back(tmp_path: Path) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    stub = _StubOllamaClient(
+        response="Great news! Your Safe-to-Spend is $9,999.00 and your savings rate is 99%."
+    )
+
+    result = ask_paydar(vault, "What is my safe to spend?", use_ollama=True, client=stub)
+
+    assert result.engine == "deterministic"
+    assert result.grounded is True
+    assert result.fallback_reason == "ungrounded_number"
+    assert result.ungrounded_numbers == ("$9,999.00", "99%")
+    assert "$5,000.00" in result.answer
+    assert "$9,999.00" not in result.answer
+
+
+def test_ask_paydar_falls_back_when_ollama_unavailable(tmp_path: Path) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    stub = _StubOllamaClient(error=OllamaError("connection refused"))
+
+    result = ask_paydar(vault, "What is my net worth?", use_ollama=True, client=stub)
+
+    assert result.engine == "deterministic"
+    assert result.grounded is True
+    assert result.fallback_reason == "ollama_unavailable"
+    assert result.ungrounded_numbers == ()
+    assert "$5,000.00" in result.answer

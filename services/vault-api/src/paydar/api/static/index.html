@@ -130,6 +130,9 @@
             Review Queue
             <span id="nav-review-badge" class="nav-badge" hidden>0</span>
           </button>
+          <button type="button" class="nav-tab" data-tab="transactions">
+            Transactions
+          </button>
           <button type="button" class="nav-tab" data-tab="accounts">
             Accounts &amp; Inbox
             <span id="nav-inbox-badge" class="nav-badge nav-badge-subtle" hidden>0</span>
@@ -295,7 +298,82 @@
           <div id="review-list" class="review-list"></div>
         </section>
 
-        <!-- TAB 3: ACCOUNTS & INBOX -->
+        <!-- TAB 3: TRANSACTIONS -->
+        <section id="tab-transactions" class="tab-panel" hidden aria-label="Transactions">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Transactions</h1>
+              <p class="section-subtitle">Search, filter, annotate, recategorize, and export your local ledger.</p>
+            </div>
+            <button id="btn-tx-export" type="button" class="btn btn-ghost btn-sm">
+              Export CSV
+            </button>
+          </div>
+
+          <div class="card panel-card">
+            <form id="form-tx-filter" class="stack-sm" novalidate>
+              <div class="field-row" style="grid-template-columns: 1.5fr 1fr 1fr 0.9fr 0.9fr auto; align-items: end; gap: 8px;">
+                <div class="field">
+                  <label for="tx-search-q">Search</label>
+                  <input id="tx-search-q" name="q" type="text" placeholder="Merchant, description, or note&hellip;">
+                </div>
+                <div class="field">
+                  <label for="tx-filter-account">Account</label>
+                  <select id="tx-filter-account" name="account_id">
+                    <option value="">All Accounts</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="tx-filter-category">Category</label>
+                  <select id="tx-filter-category" name="category_id">
+                    <option value="">All Categories</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="tx-filter-period">Period</label>
+                  <select id="tx-filter-period" name="period">
+                    <option value="">All Periods</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="tx-filter-direction">Direction</label>
+                  <select id="tx-filter-direction" name="direction">
+                    <option value="">All Directions</option>
+                    <option value="inflow">Inflow</option>
+                    <option value="outflow">Outflow</option>
+                    <option value="transfer">Transfer</option>
+                  </select>
+                </div>
+                <button id="btn-tx-filter" type="submit" class="btn btn-primary btn-sm">Filter</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">Ledger Entries</h2>
+              <span id="tx-summary-line" class="mono-subtle money">0 transactions &middot; Net $0.00</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Account</th>
+                    <th>Merchant / Note</th>
+                    <th>Category</th>
+                    <th>Reimb.</th>
+                    <th class="col-right">Amount</th>
+                    <th class="col-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="tx-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: ACCOUNTS & INBOX -->
         <section id="tab-accounts" class="tab-panel" hidden aria-label="Accounts and Inbox">
           <div class="section-header">
             <div>
@@ -631,7 +709,10 @@
           <div class="card panel-card">
             <div class="panel-header">
               <h2 class="panel-title">Ask Paydar (100% Offline, Grounded)</h2>
-              <span class="pill pill-local">Zero Cloud &bull; Exact Ledger</span>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                <span id="advisor-ollama-badge" class="pill pill-muted">Offline Deterministic</span>
+                <span class="pill pill-local">Zero Cloud &bull; Exact Ledger</span>
+              </div>
             </div>
             <form id="form-advisor-ask" class="stack-sm" novalidate>
               <div class="field-row" style="grid-template-columns: 1fr auto; align-items: end;">
@@ -641,8 +722,13 @@
                 </div>
                 <button id="btn-advisor-ask" type="submit" class="btn btn-primary">Ask</button>
               </div>
+              <label class="checkbox-label" style="width: fit-content;">
+                <input id="advisor-use-ollama" type="checkbox" checked>
+                <span>Use local Ollama when available (ADR-11 number-grounded)</span>
+              </label>
             </form>
             <div id="advisor-ask-result" class="stack-sm" style="margin-top: 14px;" hidden>
+              <div id="advisor-ask-meta" style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;"></div>
               <p id="advisor-ask-answer" style="margin: 0; color: var(--text-primary); line-height: 1.5;"></p>
               <div id="advisor-ask-facts" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
             </div>

@@ -7,10 +7,12 @@ import hashlib
 import io
 import re
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from paydar.advisor.local_llm import OllamaClient, OllamaStatus
 from paydar.api.cli import main as cli_main
 from paydar.api.http import create_app
 from paydar.categorize.rules import apply_correction_and_learn, categorize_description
@@ -997,3 +999,153 @@ def test_manual_balances_payroll_and_net_worth_api(tmp_path: Path) -> None:  # n
         assert "payroll_profile_saved" in events
     finally:
         vault.lock()
+
+
+def test_transactions_tab_export_and_ask_paydar_api(  # noqa: PLR0915
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise Transactions search/edit/export, Ollama status, and grounded Ask Paydar HTTP endpoints."""
+    paths = PaydarPaths(tmp_path / "tx_tab_home")
+    app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
+    client = TestClient(app)
+
+    # All 4 new endpoints return 423 while vault is locked
+    assert client.get("/api/transactions").status_code == 423
+    assert client.patch("/api/transactions/missing-id", json={"note": "hi"}).status_code == 423
+    assert client.post("/api/transactions/export", json={}).status_code == 423
+    assert client.get("/api/advisor/ollama-status").status_code == 423
+
+    # Init, unlock, create accounts, and import synthetic statements
+    assert client.post("/api/init", json={"passphrase": "tx-tab-pass!"}).status_code == 200
+    assert client.post("/api/unlock", json={"passphrase": "tx-tab-pass!"}).status_code == 200
+    assert (
+        client.post(
+            "/api/accounts",
+            json={
+                "display_label": "SynthBank Checking",
+                "institution_key": "synthbank",
+                "account_type": "checking",
+                "last4": "6789",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/accounts",
+            json={
+                "display_label": "SynthCard Visa",
+                "institution_key": "synthcard",
+                "account_type": "credit_card",
+                "last4": "1111",
+            },
+        ).status_code
+        == 200
+    )
+    shutil.copy2(SYNTHETIC_DIR / "synthbank/checking/2026-07.ofx", paths.inbox / "ck-2026-07.ofx")
+    shutil.copy2(
+        SYNTHETIC_DIR / "synthcard/credit_card/2026-07.ofx", paths.inbox / "cc-2026-07.ofx"
+    )
+    r_scan = client.post(
+        "/api/inbox/scan",
+        json={"mode": "retain", "auto_create_accounts": False},
+    )
+    assert r_scan.status_code == 200
+    assert r_scan.json()["rows_inserted"] > 0
+
+    # 1. GET /api/transactions (full + search query)
+    r_all = client.get("/api/transactions")
+    assert r_all.status_code == 200
+    all_data = r_all.json()
+    assert all_data["total_count"] > 0
+    assert len(all_data["items"]) == all_data["total_count"]
+    assert isinstance(all_data["filtered_net_cents"], int)
+
+    target_tx = all_data["items"][0]
+    tx_id = target_tx["tx_id"]
+    search_term = target_tx["normalized_merchant"] or target_tx["raw_description"]
+    r_search = client.get("/api/transactions", params={"q": search_term})
+    assert r_search.status_code == 200
+    assert any(item["tx_id"] == tx_id for item in r_search.json()["items"])
+
+    # 2. PATCH /api/transactions/{tx_id} + error codes
+    r_patch = client.patch(
+        f"/api/transactions/{tx_id}",
+        json={
+            "category_id": "groceries",
+            "note": "Client reimbursable receipt",
+            "is_reimbursable": True,
+            "create_rule": False,
+        },
+    )
+    assert r_patch.status_code == 200
+    patched = r_patch.json()
+    assert patched["transaction"]["tx_id"] == tx_id
+    assert patched["transaction"]["category_id"] == "groceries"
+    assert patched["transaction"]["note"] == "Client reimbursable receipt"
+    assert patched["transaction"]["is_reimbursable"] is True
+    assert patched["rule_id"] is None
+    assert patched["retroactive_count"] == 0
+
+    assert client.patch("/api/transactions/does-not-exist", json={"note": "x"}).status_code == 404
+    assert (
+        client.patch(
+            f"/api/transactions/{tx_id}",
+            json={"category_id": "nonexistent_category"},
+        ).status_code
+        == 400
+    )
+
+    # Search by updated note finds the transaction
+    r_by_note = client.get("/api/transactions", params={"q": "reimbursable receipt"})
+    assert r_by_note.status_code == 200
+    assert [item["tx_id"] for item in r_by_note.json()["items"]] == [tx_id]
+
+    # 3. POST /api/transactions/export writes 0600 CSV inside paths.exports
+    r_export = client.post("/api/transactions/export", json={"q": "reimbursable receipt"})
+    assert r_export.status_code == 200
+    exp = r_export.json()
+    assert exp["row_count"] == 1
+    assert exp["filename"].endswith(".csv")
+    export_path = Path(exp["export_path"])
+    assert export_path.is_file()
+    assert export_path.resolve().parent == paths.exports.resolve()
+    assert stat.S_IMODE(export_path.stat().st_mode) == 0o600
+
+    # 4. GET /api/advisor/ollama-status (mocked offline so pytest-socket stays zero-network)
+    monkeypatch.setattr(
+        OllamaClient,
+        "check_status",
+        lambda _self: OllamaStatus(
+            available=False,
+            model="gemma4:e4b-it-qat",
+            installed_models=(),
+            model_installed=False,
+            error="offline",
+        ),
+    )
+    r_ollama = client.get("/api/advisor/ollama-status")
+    assert r_ollama.status_code == 200
+    ollama_data = r_ollama.json()
+    assert ollama_data == {
+        "available": False,
+        "model": "gemma4:e4b-it-qat",
+        "installed_models": [],
+        "model_installed": False,
+        "error": "offline",
+    }
+
+    # 5. POST /api/advisor/ask with use_ollama=False -> deterministic & grounded
+    r_ask = client.post(
+        "/api/advisor/ask",
+        json={"question": "What is my net worth?", "use_ollama": False},
+    )
+    assert r_ask.status_code == 200
+    ask = r_ask.json()
+    assert ask["engine"] == "deterministic"
+    assert ask["grounded"] is True
+    assert ask["offline"] is True
+    assert ask["ungrounded_numbers"] == []
+    assert ask["fallback_reason"] is None
+    assert len(ask["facts_used"]) >= 3

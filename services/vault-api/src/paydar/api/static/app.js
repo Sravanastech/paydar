@@ -5,7 +5,9 @@
     status: null,
     dashboard: null,
     review: null,
+    transactions: null,
     advisorHealth: null,
+    advisorOllamaStatus: null,
     advisorNetWorth: null,
     advisorManualBalances: null,
     advisorPayroll: null,
@@ -23,6 +25,7 @@
     uploading: false,
     reapplying: false,
     creatingBackup: false,
+    txExporting: false,
   };
 
   const els = {
@@ -58,8 +61,20 @@
 
     tabCockpit: document.getElementById("tab-cockpit"),
     tabReview: document.getElementById("tab-review"),
+    tabTransactions: document.getElementById("tab-transactions"),
     tabAccounts: document.getElementById("tab-accounts"),
     tabAdvisor: document.getElementById("tab-advisor"),
+
+    formTxFilter: document.getElementById("form-tx-filter"),
+    txSearchQ: document.getElementById("tx-search-q"),
+    txFilterAccount: document.getElementById("tx-filter-account"),
+    txFilterCategory: document.getElementById("tx-filter-category"),
+    txFilterPeriod: document.getElementById("tx-filter-period"),
+    txFilterDirection: document.getElementById("tx-filter-direction"),
+    btnTxFilter: document.getElementById("btn-tx-filter"),
+    btnTxExport: document.getElementById("btn-tx-export"),
+    txSummaryLine: document.getElementById("tx-summary-line"),
+    txTableBody: document.getElementById("tx-table-body"),
 
     heroProvisionalBadge: document.getElementById("hero-provisional-badge"),
     cockpitPeriodSelect: document.getElementById("cockpit-period-select"),
@@ -154,10 +169,13 @@
     debtSnowballMonths: document.getElementById("debt-snowball-months"),
     debtSnowballInterest: document.getElementById("debt-snowball-interest"),
     debtInterestSaved: document.getElementById("debt-interest-saved"),
+    advisorOllamaBadge: document.getElementById("advisor-ollama-badge"),
     formAdvisorAsk: document.getElementById("form-advisor-ask"),
     advisorAskInput: document.getElementById("advisor-ask-input"),
+    advisorUseOllama: document.getElementById("advisor-use-ollama"),
     btnAdvisorAsk: document.getElementById("btn-advisor-ask"),
     advisorAskResult: document.getElementById("advisor-ask-result"),
+    advisorAskMeta: document.getElementById("advisor-ask-meta"),
     advisorAskAnswer: document.getElementById("advisor-ask-answer"),
     advisorAskFacts: document.getElementById("advisor-ask-facts"),
     advisorSubsMonthly: document.getElementById("advisor-subs-monthly"),
@@ -364,6 +382,7 @@
     state.activeTab = tabName;
     els.tabCockpit.hidden = tabName !== "cockpit";
     els.tabReview.hidden = tabName !== "review";
+    if (els.tabTransactions) els.tabTransactions.hidden = tabName !== "transactions";
     els.tabAccounts.hidden = tabName !== "accounts";
     els.tabAdvisor.hidden = tabName !== "advisor";
 
@@ -379,6 +398,8 @@
 
     if (tabName === "review") {
       renderReviewQueue();
+    } else if (tabName === "transactions") {
+      loadTransactions();
     } else if (tabName === "advisor") {
       renderAdvisor();
     }
@@ -401,7 +422,9 @@
       status,
       dashboard,
       review,
+      transactions,
       advisorHealth,
+      advisorOllamaStatus,
       advisorNetWorth,
       advisorManualBalances,
       advisorPayroll,
@@ -411,7 +434,9 @@
       apiFetch("/api/status"),
       apiFetch(`/api/dashboard?period=${periodParam}`),
       apiFetch("/api/review"),
+      apiFetch(buildTransactionsQueryUrl()).catch(() => null),
       apiFetch("/api/advisor/health").catch(() => null),
+      apiFetch("/api/advisor/ollama-status").catch(() => null),
       apiFetch("/api/advisor/net-worth").catch(() => null),
       apiFetch("/api/advisor/manual-balances").catch(() => null),
       apiFetch("/api/advisor/payroll").catch(() => null),
@@ -425,7 +450,9 @@
       state.activePeriod = dashboard.active_period;
     }
     state.review = review;
+    state.transactions = transactions;
     state.advisorHealth = advisorHealth;
+    state.advisorOllamaStatus = advisorOllamaStatus;
     state.advisorNetWorth = advisorNetWorth;
     state.advisorManualBalances = advisorManualBalances;
     state.advisorPayroll = advisorPayroll;
@@ -442,6 +469,8 @@
     renderSecurityBanner();
     renderCockpit();
     renderReviewQueue();
+    populateTransactionFilters();
+    renderTransactions();
     renderAccountsAndStatements();
     renderAdvisor();
   }
@@ -920,6 +949,262 @@
   }
 
   /* --------------------------------------------------------------------------
+   * Render: Transactions Tab
+   * ------------------------------------------------------------------------ */
+
+  function getTransactionFilterParams() {
+    return {
+      q: els.txSearchQ ? (els.txSearchQ.value || "").trim() : "",
+      account_id: els.txFilterAccount ? els.txFilterAccount.value || null : null,
+      category_id: els.txFilterCategory ? els.txFilterCategory.value || null : null,
+      period: els.txFilterPeriod ? els.txFilterPeriod.value || null : null,
+      direction: els.txFilterDirection ? els.txFilterDirection.value || null : null,
+    };
+  }
+
+  function buildTransactionsQueryUrl() {
+    const params = getTransactionFilterParams();
+    const qs = new URLSearchParams();
+    if (params.q) qs.set("q", params.q);
+    if (params.account_id) qs.set("account_id", params.account_id);
+    if (params.category_id) qs.set("category_id", params.category_id);
+    if (params.period) qs.set("period", params.period);
+    if (params.direction) qs.set("direction", params.direction);
+    const queryStr = qs.toString();
+    return queryStr ? `/api/transactions?${queryStr}` : "/api/transactions";
+  }
+
+  function populateTransactionFilters() {
+    const d = state.dashboard;
+    const accounts = d && Array.isArray(d.accounts) ? d.accounts : [];
+    const categories =
+      (state.review && Array.isArray(state.review.categories) && state.review.categories) ||
+      (d && Array.isArray(d.categories) && d.categories) ||
+      [];
+    const availablePeriods =
+      d && Array.isArray(d.available_periods)
+        ? d.available_periods.filter((p) => /^\d{4}-\d{2}$/.test(String(p)))
+        : [];
+
+    if (els.txFilterAccount) {
+      const prev = els.txFilterAccount.value;
+      clearNode(els.txFilterAccount);
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Accounts";
+      els.txFilterAccount.appendChild(allOpt);
+      for (const acc of accounts) {
+        const opt = document.createElement("option");
+        opt.value = acc.account_id;
+        opt.textContent = acc.display_label;
+        if (prev && acc.account_id === prev) opt.selected = true;
+        els.txFilterAccount.appendChild(opt);
+      }
+    }
+
+    if (els.txFilterCategory) {
+      const prev = els.txFilterCategory.value;
+      clearNode(els.txFilterCategory);
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Categories";
+      els.txFilterCategory.appendChild(allOpt);
+      for (const cat of categories) {
+        const opt = document.createElement("option");
+        opt.value = cat.category_id;
+        opt.textContent = cat.name || formatCategoryLabel(cat.category_id);
+        if (prev && cat.category_id === prev) opt.selected = true;
+        els.txFilterCategory.appendChild(opt);
+      }
+    }
+
+    if (els.txFilterPeriod) {
+      const prev = els.txFilterPeriod.value;
+      clearNode(els.txFilterPeriod);
+      const allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = "All Periods";
+      els.txFilterPeriod.appendChild(allOpt);
+      for (const period of availablePeriods) {
+        const opt = document.createElement("option");
+        opt.value = period;
+        opt.textContent = formatPeriodLabel(period);
+        if (prev && period === prev) opt.selected = true;
+        els.txFilterPeriod.appendChild(opt);
+      }
+    }
+  }
+
+  async function loadTransactions() {
+    try {
+      const data = await apiFetch(buildTransactionsQueryUrl());
+      state.transactions = data;
+      renderTransactions();
+    } catch (err) {
+      showToast(err.message || "Failed to load transactions.", "rose");
+    }
+  }
+
+  function renderTransactions() {
+    if (!els.txTableBody) return;
+    clearNode(els.txTableBody);
+
+    const data = state.transactions;
+    const items = data && Array.isArray(data.items) ? data.items : [];
+    const totalCount = data && typeof data.total_count === "number" ? data.total_count : items.length;
+    const netCents = data && typeof data.filtered_net_cents === "number" ? data.filtered_net_cents : 0;
+
+    if (els.txSummaryLine) {
+      const netText = formatCents(netCents, { showPlus: netCents > 0 });
+      els.txSummaryLine.textContent = `${totalCount} ${totalCount === 1 ? "transaction" : "transactions"} \u00b7 Net ${netText}`;
+    }
+
+    if (items.length === 0) {
+      const tr = document.createElement("tr");
+      const td = createEl(
+        "td",
+        "table-empty-cell",
+        "No transactions match the current filters."
+      );
+      td.colSpan = 7;
+      tr.appendChild(td);
+      els.txTableBody.appendChild(tr);
+      return;
+    }
+
+    const categories =
+      (state.review && Array.isArray(state.review.categories) && state.review.categories) ||
+      (state.dashboard && Array.isArray(state.dashboard.categories) && state.dashboard.categories) ||
+      [];
+
+    for (const tx of items) {
+      const tr = document.createElement("tr");
+
+      // Date
+      tr.appendChild(createEl("td", "mono-subtle", tx.tx_date || "\u2014"));
+
+      // Account
+      tr.appendChild(createEl("td", "mono-subtle", tx.account_label || tx.account_id || "\u2014"));
+
+      // Merchant / Description + inline Note input
+      const merchantTd = document.createElement("td");
+      const primaryName = tx.normalized_merchant || tx.raw_description || "Unknown Merchant";
+      merchantTd.appendChild(createEl("div", "tx-merchant", primaryName));
+      if (tx.raw_description && tx.normalized_merchant && tx.raw_description !== tx.normalized_merchant) {
+        merchantTd.appendChild(createEl("div", "tx-raw", tx.raw_description));
+      }
+      const noteInput = document.createElement("input");
+      noteInput.type = "text";
+      noteInput.maxLength = 500;
+      noteInput.placeholder = "Add note\u2026";
+      noteInput.value = tx.note || "";
+      noteInput.setAttribute("aria-label", `Note for ${primaryName}`);
+      noteInput.style.marginTop = "6px";
+      noteInput.style.width = "100%";
+      noteInput.style.fontSize = "12px";
+      noteInput.style.padding = "4px 8px";
+      merchantTd.appendChild(noteInput);
+      tr.appendChild(merchantTd);
+
+      // Inline Category select
+      const catTd = document.createElement("td");
+      const catSelect = buildCategorySelect(categories, tx.category_id);
+      catSelect.style.minWidth = "140px";
+      catTd.appendChild(catSelect);
+      tr.appendChild(catTd);
+
+      // Reimbursable checkbox
+      const reimbTd = document.createElement("td");
+      const reimbCheck = document.createElement("input");
+      reimbCheck.type = "checkbox";
+      reimbCheck.checked = Boolean(tx.is_reimbursable);
+      reimbCheck.setAttribute("aria-label", `Reimbursable for ${primaryName}`);
+      reimbTd.appendChild(reimbCheck);
+      tr.appendChild(reimbTd);
+
+      // Strict +/- user-perspective Amount
+      const userAmt =
+        typeof tx.user_amount_cents === "number" ? tx.user_amount_cents : tx.amount_cents;
+      const isTransfer =
+        tx.direction === "transfer" || tx.category_id === "internal_transfer";
+      let amtClass = "col-right money";
+      let amtText;
+      if (isTransfer) {
+        amtClass = "col-right money mono-subtle";
+        amtText = `\u2194 ${formatCents(Math.abs(userAmt))}`;
+      } else if (userAmt > 0) {
+        amtClass = "col-right money text-emerald";
+        amtText = formatCents(userAmt, { showPlus: true });
+      } else {
+        amtClass = "col-right money text-rose";
+        amtText = formatCents(userAmt);
+      }
+      tr.appendChild(createEl("td", amtClass, amtText));
+
+      // Action Save button
+      const actionTd = createEl("td", "col-right");
+      const saveBtn = createEl("button", "btn btn-primary btn-sm", "Save");
+      saveBtn.type = "button";
+      saveBtn.addEventListener("click", async () => {
+        const nextCat = catSelect.value || null;
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving\u2026";
+        try {
+          await apiFetch(`/api/transactions/${encodeURIComponent(tx.tx_id)}`, {
+            method: "PATCH",
+            body: {
+              category_id: nextCat,
+              note: noteInput.value,
+              is_reimbursable: reimbCheck.checked,
+              create_rule: false,
+            },
+          });
+          showToast("Transaction updated.", "emerald");
+          await loadUnlockedData();
+        } catch (err) {
+          showToast(err.message || "Failed to update transaction.", "rose");
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save";
+        }
+      });
+      actionTd.appendChild(saveBtn);
+      tr.appendChild(actionTd);
+
+      els.txTableBody.appendChild(tr);
+    }
+  }
+
+  async function handleTxFilterSubmit(event) {
+    event.preventDefault();
+    await loadTransactions();
+  }
+
+  async function handleTxExport() {
+    if (state.txExporting || !els.btnTxExport) return;
+    state.txExporting = true;
+    els.btnTxExport.disabled = true;
+    els.btnTxExport.textContent = "Exporting\u2026";
+    try {
+      const params = getTransactionFilterParams();
+      const res = await apiFetch("/api/transactions/export", {
+        method: "POST",
+        body: params,
+      });
+      const count = Number(res.row_count || 0);
+      showToast(
+        `Exported ${count} ${count === 1 ? "row" : "rows"} to Exports/${res.filename}`,
+        "emerald"
+      );
+    } catch (err) {
+      showToast(err.message || "CSV export failed.", "rose");
+    } finally {
+      state.txExporting = false;
+      els.btnTxExport.disabled = false;
+      els.btnTxExport.textContent = "Export CSV";
+    }
+  }
+
+  /* --------------------------------------------------------------------------
    * Render: Accounts & Statements Tab
    * ------------------------------------------------------------------------ */
 
@@ -1148,12 +1433,28 @@
       }
     }
 
+    renderAdvisorOllamaStatus();
     renderAdvisorNetWorth();
     renderAdvisorManualBalances();
     renderAdvisorPayroll();
     renderAdvisorDebtPlan();
     renderAdvisorSubscriptions();
     renderAdvisorBudgets();
+  }
+
+  function renderAdvisorOllamaStatus() {
+    if (!els.advisorOllamaBadge) return;
+    const status = state.advisorOllamaStatus;
+    if (status && status.available && status.model_installed) {
+      els.advisorOllamaBadge.className = "pill pill-emerald";
+      els.advisorOllamaBadge.textContent = `Local Ollama Ready (${status.model})`;
+    } else if (status && status.available) {
+      els.advisorOllamaBadge.className = "pill pill-amber";
+      els.advisorOllamaBadge.textContent = `Offline Deterministic (Pull ${status.model})`;
+    } else {
+      els.advisorOllamaBadge.className = "pill pill-muted";
+      els.advisorOllamaBadge.textContent = "Offline Deterministic";
+    }
   }
 
   function renderAdvisorNetWorth() {
@@ -1672,13 +1973,33 @@
       return;
     }
 
+    const useOllama = els.advisorUseOllama ? Boolean(els.advisorUseOllama.checked) : true;
+
     els.btnAdvisorAsk.disabled = true;
     els.btnAdvisorAsk.textContent = "Thinking\u2026";
     try {
       const res = await apiFetch("/api/advisor/ask", {
         method: "POST",
-        body: { question },
+        body: { question, use_ollama: useOllama },
       });
+      if (els.advisorAskMeta) {
+        clearNode(els.advisorAskMeta);
+        const isOllama = res.engine === "ollama";
+        const engineLabel = isOllama
+          ? `Ollama${res.model ? ` \u00b7 ${res.model}` : ""}`
+          : "Deterministic";
+        els.advisorAskMeta.appendChild(
+          createEl("span", isOllama ? "pill pill-emerald" : "pill pill-muted", engineLabel)
+        );
+        if (res.grounded) {
+          els.advisorAskMeta.appendChild(createEl("span", "pill pill-emerald", "100% Grounded"));
+        }
+        if (res.fallback_reason) {
+          els.advisorAskMeta.appendChild(
+            createEl("span", "pill pill-amber", `Fallback: ${res.fallback_reason}`)
+          );
+        }
+      }
       els.advisorAskAnswer.textContent = res.answer || "";
       clearNode(els.advisorAskFacts);
       const facts = Array.isArray(res.facts_used) ? res.facts_used : [];
@@ -2069,7 +2390,9 @@
 
     state.dashboard = null;
     state.review = null;
+    state.transactions = null;
     state.advisorHealth = null;
+    state.advisorOllamaStatus = null;
     state.advisorNetWorth = null;
     state.advisorManualBalances = null;
     state.advisorPayroll = null;
@@ -2082,6 +2405,8 @@
     clearNode(els.categoryChart);
     clearNode(els.recentTxBody);
     clearNode(els.reviewList);
+    if (els.txTableBody) clearNode(els.txTableBody);
+    if (els.txSummaryLine) els.txSummaryLine.textContent = "0 transactions \u00b7 Net $0.00";
     clearNode(els.accountsTableBody);
     clearNode(els.statementsTableBody);
     clearNode(els.advisorAllocation);
@@ -2094,9 +2419,14 @@
     if (els.advisorDebtEmpty) els.advisorDebtEmpty.hidden = false;
     if (els.advisorSubsList) clearNode(els.advisorSubsList);
     if (els.advisorBudgetsList) clearNode(els.advisorBudgetsList);
+    if (els.advisorAskMeta) clearNode(els.advisorAskMeta);
     if (els.advisorAskFacts) clearNode(els.advisorAskFacts);
     if (els.advisorAskResult) els.advisorAskResult.hidden = true;
     if (els.advisorAskAnswer) els.advisorAskAnswer.textContent = "";
+    if (els.advisorOllamaBadge) {
+      els.advisorOllamaBadge.className = "pill pill-muted";
+      els.advisorOllamaBadge.textContent = "Offline Deterministic";
+    }
     if (els.advisorNwAssets) els.advisorNwAssets.textContent = "\u2014";
     if (els.advisorNwLiabilities) els.advisorNwLiabilities.textContent = "\u2014";
     if (els.advisorNwTotal) els.advisorNwTotal.textContent = "\u2014";
@@ -2218,6 +2548,12 @@
     els.btnAdvisorApprove.addEventListener("click", handleAdvisorApprove);
     if (els.formAdvisorAsk) {
       els.formAdvisorAsk.addEventListener("submit", handleAdvisorAsk);
+    }
+    if (els.formTxFilter) {
+      els.formTxFilter.addEventListener("submit", handleTxFilterSubmit);
+    }
+    if (els.btnTxExport) {
+      els.btnTxExport.addEventListener("click", handleTxExport);
     }
     if (els.formManualBalance) {
       els.formManualBalance.addEventListener("submit", handleManualBalanceAdd);
