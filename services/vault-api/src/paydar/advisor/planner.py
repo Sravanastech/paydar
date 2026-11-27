@@ -17,6 +17,7 @@ from paydar.advisor.engine import (
 from paydar.advisor.engine import (
     monthly_pretax_savings_cents as _engine_monthly_pretax_savings_cents,
 )
+from paydar.advisor.nl_query import NaturalQueryMatch, match_transactions_nl
 from paydar.advisor.transactions import TransactionView, query_transactions
 from paydar.insights.safe_to_spend import (
     compute_budget_progress,
@@ -867,69 +868,30 @@ def _answer_accounts(vault: Vault) -> GroundedAnswer:
     return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
 
 
-def _find_matching_transactions(vault: Vault, question: str) -> tuple[str, list[TransactionView]]:
-    q_lower = question.lower()
-    page = query_transactions(vault, limit=500, offset=0)
-    if not page.items:
-        return "", []
+def _answer_nl_match(match: NaturalQueryMatch) -> GroundedAnswer:
+    recent_lines = [_format_tx_line(tx) for tx in match.transactions[:10]]
+    summary_parts = [
+        f"{match.label} ({match.period_label}): {len(match.transactions)} transaction(s)"
+    ]
+    if match.total_spent_cents > 0:
+        summary_parts.append(f"grand total spent {_format_usd(match.total_spent_cents)}")
+    if match.total_inflow_cents > 0:
+        summary_parts.append(f"total inflow {_format_usd(match.total_inflow_cents)}")
+    if match.total_spent_cents == 0 and match.total_inflow_cents == 0:
+        summary_parts.append(f"net {_format_usd(match.net_cents)}")
 
-    # 1. Exact merchant or category substring match present in the question
-    merchants = sorted(
-        {
-            tx.normalized_merchant
-            for tx in page.items
-            if len(tx.normalized_merchant) >= _MIN_MATCH_LEN
-        },
-        key=len,
-        reverse=True,
-    )
-    for merch in merchants:
-        if merch.lower() in q_lower:
-            matched = [tx for tx in page.items if tx.normalized_merchant.lower() == merch.lower()]
-            return merch, matched
-
-    categories = sorted(
-        {tx.category_name for tx in page.items if len(tx.category_name) >= _MIN_MATCH_LEN},
-        key=len,
-        reverse=True,
-    )
-    for cat in categories:
-        if cat.lower() in q_lower:
-            matched = [tx for tx in page.items if tx.category_name.lower() == cat.lower()]
-            return cat, matched
-
-    # 2. Significant token fallback (>= 4 chars, not a stopword)
-    tokens = [tok for tok in re.findall(r"[a-z0-9]{4,}", q_lower) if tok not in _STOPWORDS]
-    for tok in tokens:
-        matched = [
-            tx
-            for tx in page.items
-            if tok in tx.normalized_merchant.lower()
-            or tok in tx.raw_description.lower()
-            or tok in tx.category_name.lower()
-        ]
-        if matched:
-            return tok, matched
-    return "", []
-
-
-def _answer_merchant_or_category(
-    vault: Vault, label: str, matched: list[TransactionView]
-) -> GroundedAnswer:
-    outflow_cents = sum(abs(tx.user_amount_cents) for tx in matched if tx.user_amount_cents < 0)
-    inflow_cents = sum(tx.user_amount_cents for tx in matched if tx.user_amount_cents > 0)
-    net_cents = sum(tx.user_amount_cents for tx in matched)
-    recent_lines = [_format_tx_line(tx) for tx in matched[:5]]
-    summary_parts = [f"Found {len(matched)} transaction(s) matching '{label}'"]
-    if outflow_cents > 0:
-        summary_parts.append(f"total spent {_format_usd(outflow_cents)}")
-    if inflow_cents > 0:
-        summary_parts.append(f"total inflow {_format_usd(inflow_cents)}")
-    if outflow_cents == 0 and inflow_cents == 0:
-        summary_parts.append(f"net {_format_usd(net_cents)}")
-    answer = ", ".join(summary_parts) + ":\n" + "\n".join(f"• {line}" for line in recent_lines)
+    body_lines = [", ".join(summary_parts) + "."]
+    if match.category_breakdown:
+        cat_text = ", ".join(
+            f"{name} ({_format_usd(spent)}, {cnt} tx)"
+            for name, cnt, spent in match.category_breakdown
+        )
+        body_lines.append(f"By category: {cat_text}.")
+    body_lines.extend(f"• {line}" for line in recent_lines)
+    answer = "\n".join(body_lines)
     facts = (
-        f"Matching '{label}': {len(matched)} item(s), spent {_format_usd(outflow_cents)}, net {_format_usd(net_cents)}",
+        f"Match '{match.label}' ({match.period_label}): {len(match.transactions)} item(s), "
+        f"spent {_format_usd(match.total_spent_cents)}, net {_format_usd(match.net_cents)}",
         *recent_lines,
     )
     return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
@@ -977,7 +939,7 @@ def answer_local_question(vault: Vault, question: str) -> GroundedAnswer:
     if any(kw in q for kw in _INTENT_ROUTES[1][0]):
         return _answer_largest_expenses(vault, question)
 
-    # Check dedicated macro intents before merchant/category search
+    # Check dedicated macro intents before semantic domain / merchant search
     handlers = {
         "safe_to_spend": _answer_safe_to_spend,
         "subscriptions": _answer_subscriptions,
@@ -993,13 +955,14 @@ def answer_local_question(vault: Vault, question: str) -> GroundedAnswer:
     for keywords, intent in _INTENT_ROUTES[2:]:
         if intent == "spend":
             continue
-        if any(kw in q for kw in keywords):
+        if any(re.search(rf"\b{re.escape(kw)}", q) for kw in keywords):
             return handlers[intent](vault)
 
-    # Check if the user asked about a specific merchant or category name in their ledger
-    label, matched = _find_matching_transactions(vault, question)
-    if matched:
-        return _answer_merchant_or_category(vault, label, matched)
+    # Generic natural-language semantic domain, merchant, category, and period matcher
+    page = query_transactions(vault, limit=1000, offset=0)
+    nl_match = match_transactions_nl(page.items, question)
+    if nl_match is not None:
+        return _answer_nl_match(nl_match)
 
     if any(kw in q for kw in _INTENT_ROUTES[-1][0]):
         return _answer_spend_and_categories(vault)

@@ -2093,6 +2093,29 @@
     }
   }
 
+  function appendInlineMarkdown(parent, text) {
+    const str = String(text || "");
+    const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    let lastIndex = 0;
+    let match = tokenRe.exec(str);
+    while (match !== null) {
+      if (match.index > lastIndex) {
+        parent.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith("**") && token.endsWith("**")) {
+        parent.appendChild(createEl("strong", "", token.slice(2, -2)));
+      } else if (token.startsWith("`") && token.endsWith("`")) {
+        parent.appendChild(createEl("code", "mono-subtle", token.slice(1, -1)));
+      }
+      lastIndex = match.index + token.length;
+      match = tokenRe.exec(str);
+    }
+    if (lastIndex < str.length) {
+      parent.appendChild(document.createTextNode(str.slice(lastIndex)));
+    }
+  }
+
   function renderFormattedBubbleText(container, text) {
     const rawLines = String(text || "").split(/\r?\n/);
     let currentList = null;
@@ -2109,10 +2132,14 @@
           currentList = document.createElement("ul");
           container.appendChild(currentList);
         }
-        currentList.appendChild(createEl("li", "", bulletMatch[1]));
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, bulletMatch[1]);
+        currentList.appendChild(li);
       } else {
         currentList = null;
-        container.appendChild(createEl("p", "", line));
+        const p = document.createElement("p");
+        appendInlineMarkdown(p, line);
+        container.appendChild(p);
       }
     }
   }

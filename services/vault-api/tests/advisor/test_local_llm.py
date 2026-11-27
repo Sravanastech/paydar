@@ -402,7 +402,7 @@ def test_build_ledger_fact_sheet_includes_merchant_search_and_largest_expenses(
 ) -> None:
     vault = _new_seeded_vault(tmp_path)
     text_merch, _ = build_ledger_fact_sheet(vault, "How much did I spend at Streaming Plus?")
-    assert "Matching transactions" in text_merch
+    assert "Query match" in text_merch
     assert "STREAMING PLUS" in text_merch
     assert "$200.00" in text_merch
 
@@ -480,3 +480,173 @@ def test_ask_paydar_passes_history_and_model_override(
     }
     assert messages[3]["role"] == "user"
     assert "Which of those was the largest?" in messages[3]["content"]
+
+
+# -- 6. Generic Natural-Language Domain Rollups, Coffee-via-Delivery & Month Filters --
+
+
+def _new_food_and_coffee_vault(tmp_path: Path) -> Vault:
+    paths = PaydarPaths(tmp_path / "paydar_nl_vault")
+    vault, _ = Vault.init_new(paths, "nl-query-pass-123!", kdf=_FAST_KDF)
+    vault.unlock("nl-query-pass-123!")
+    with vault.write() as conn:
+        repos = Repos(conn)
+        repos.create_account(
+            NewAccount(
+                account_id="acc_cc_001",
+                display_label="Sapphire Card",
+                institution_key="chase",
+                account_class="liability",
+                account_type="credit_card",
+            )
+        )
+        repos.upsert_ingestion_log(
+            NewIngestionLog(
+                file_sha256="sha_cc_oct",
+                source_name_hint="cc_oct.ofx",
+                status="imported",
+            )
+        )
+        repos.create_statement(
+            NewStatement(
+                statement_id="stmt_cc_oct",
+                account_id="acc_cc_001",
+                file_sha256="sha_cc_oct",
+                period_start="2026-10-01",
+                period_end="2026-10-31",
+                opening_balance_cents=0,
+                closing_balance_cents=28_514,
+                balance_source="statement",
+                recon_status="reconciled",
+            )
+        )
+        repos.insert_transactions(
+            [
+                # DoorDash Starbucks categorized as food_delivery (tests coffee-via-delivery!)
+                NewTransaction(
+                    tx_id="tx_sbux_dd",
+                    statement_id="stmt_cc_oct",
+                    account_id="acc_cc_001",
+                    tx_date="2026-10-04",
+                    post_date="2026-10-04",
+                    raw_description="DD DOORDASH STARBUCKS 855-431-0459 CA",
+                    normalized_merchant="DOORDASH STARBUCKS",
+                    amount_cents=3_514,
+                    direction="outflow",
+                    category_id="food_delivery",
+                    status="posted",
+                    dedupe_key="dk_sbux_dd",
+                ),
+                # Groceries
+                NewTransaction(
+                    tx_id="tx_groc",
+                    statement_id="stmt_cc_oct",
+                    account_id="acc_cc_001",
+                    tx_date="2026-10-10",
+                    post_date="2026-10-10",
+                    raw_description="TRADER JOES #123",
+                    normalized_merchant="TRADER JOES",
+                    amount_cents=12_000,
+                    direction="outflow",
+                    category_id="groceries",
+                    status="posted",
+                    dedupe_key="dk_groc",
+                ),
+                # Restaurant
+                NewTransaction(
+                    tx_id="tx_rest",
+                    statement_id="stmt_cc_oct",
+                    account_id="acc_cc_001",
+                    tx_date="2026-10-15",
+                    post_date="2026-10-15",
+                    raw_description="OLIVE GARDEN DINING",
+                    normalized_merchant="OLIVE GARDEN",
+                    amount_cents=8_500,
+                    direction="outflow",
+                    category_id="restaurants_dining",
+                    status="posted",
+                    dedupe_key="dk_rest",
+                ),
+                # Cafe / Coffee
+                NewTransaction(
+                    tx_id="tx_cafe",
+                    statement_id="stmt_cc_oct",
+                    account_id="acc_cc_001",
+                    tx_date="2026-10-20",
+                    post_date="2026-10-20",
+                    raw_description="BLUE BOTTLE COFFEE",
+                    normalized_merchant="BLUE BOTTLE",
+                    amount_cents=1_500,
+                    direction="outflow",
+                    category_id="coffee_bars",
+                    status="posted",
+                    dedupe_key="dk_cafe",
+                ),
+                # Non-food transaction in September (tests month filtering!)
+                NewTransaction(
+                    tx_id="tx_sep_rest",
+                    statement_id="stmt_cc_oct",
+                    account_id="acc_cc_001",
+                    tx_date="2026-09-12",
+                    post_date="2026-09-12",
+                    raw_description="CHIPOTLE MEXICAN GRILL",
+                    normalized_merchant="CHIPOTLE",
+                    amount_cents=3_000,
+                    direction="outflow",
+                    category_id="restaurants_dining",
+                    status="posted",
+                    dedupe_key="dk_sep_rest",
+                ),
+            ]
+        )
+    return vault
+
+
+def test_food_rollup_includes_all_food_categories_and_exact_grand_total(tmp_path: Path) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+    # All-time food: $35.14 + $120.00 + $85.00 + $15.00 + $30.00 = $285.14
+    text, _ = build_ledger_fact_sheet(vault, "How much did I spend on food?")
+    assert "$285.14" in text
+    assert "TRADER JOES" in text
+    assert "OLIVE GARDEN" in text
+    assert "BLUE BOTTLE" in text
+    assert "DOORDASH STARBUCKS" in text
+
+    det = ask_paydar(vault, "How much did I spend on food?", use_ollama=False)
+    assert "$285.14" in det.answer
+    assert "Groceries" in det.answer
+    assert "Restaurants & Dining" in det.answer
+
+
+def test_coffee_query_finds_starbucks_via_doordash_and_cafe_category(tmp_path: Path) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+    # Coffee: DoorDash Starbucks ($35.14) + Blue Bottle ($15.00) = $50.14
+    text, _ = build_ledger_fact_sheet(vault, "How much did I spend on coffee?")
+    assert "$50.14" in text
+    assert "DOORDASH STARBUCKS" in text
+    assert "BLUE BOTTLE" in text
+
+    det = ask_paydar(vault, "How much did I spend on coffee?", use_ollama=False)
+    assert "$50.14" in det.answer
+    assert "DOORDASH STARBUCKS" in det.answer
+    assert "BLUE BOTTLE" in det.answer
+
+
+def test_natural_language_month_filter_scopes_food_totals(tmp_path: Path) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+    # October food only: $35.14 + $120.00 + $85.00 + $15.00 = $255.14 (excludes Sept Chipotle $30.00)
+    text, _ = build_ledger_fact_sheet(vault, "How much did I spend on food in October?")
+    assert "$255.14" in text
+
+    det = ask_paydar(vault, "How much did I spend on food in October?", use_ollama=False)
+    assert "$255.14" in det.answer
+    assert "CHIPOTLE" not in det.answer
+
+
+def test_fact_sheet_includes_all_time_categories_and_top_merchants(tmp_path: Path) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+    text, _ = build_ledger_fact_sheet(vault, "Where do I spend the most?")
+    assert "All-time spending by category" in text
+    assert "Top merchants" in text
+    assert "TRADER JOES" in text
+    assert "$120.00" in text

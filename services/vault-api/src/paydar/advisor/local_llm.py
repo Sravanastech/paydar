@@ -12,6 +12,11 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from paydar.advisor.engine import compute_financial_health
+from paydar.advisor.nl_query import (
+    compute_top_merchants,
+    format_match_facts,
+    match_transactions_nl,
+)
 from paydar.advisor.planner import (
     answer_local_question,
     compute_net_worth,
@@ -27,65 +32,16 @@ _ALLOWED_SCHEMES = frozenset({"http", "https"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _STATUS_TIMEOUT_SECONDS = 2
 _CENTS_PER_DOLLAR = 100
-_TOP_CATEGORIES_LIMIT = 5
-_TOP_SUBSCRIPTIONS_LIMIT = 5
+_TOP_SUBSCRIPTIONS_LIMIT = 8
 _DEFAULT_RECENT_TX_LIMIT = 15
 _MAX_RECENT_TX_LIMIT = 25
 _TOP_EXPENSES_LIMIT = 8
-_MIN_MATCH_LEN = 3
 _MAX_HISTORY_TURNS = 6
 _MAX_HISTORY_CONTENT_LEN = 1200
 
 _CURRENCY_RE = re.compile(r"\$\d[\d,]*(?:\.\d{1,2})?")
 _PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?%")
 _COUNT_RE = re.compile(r"\b(?:last|recent|latest|top|biggest|largest|past|first)\s+(\d{1,2})\b")
-_STOPWORDS = frozenset(
-    {
-        "what",
-        "were",
-        "was",
-        "are",
-        "is",
-        "my",
-        "the",
-        "for",
-        "how",
-        "much",
-        "did",
-        "spend",
-        "spent",
-        "spending",
-        "pay",
-        "paid",
-        "transactions",
-        "transaction",
-        "purchases",
-        "purchase",
-        "charges",
-        "charge",
-        "expenses",
-        "expense",
-        "last",
-        "recent",
-        "latest",
-        "show",
-        "list",
-        "give",
-        "tell",
-        "about",
-        "this",
-        "that",
-        "from",
-        "with",
-        "have",
-        "been",
-        "total",
-        "all",
-        "any",
-        "month",
-        "year",
-    }
-)
 
 _SYSTEM_PROMPT = (
     "You are Paydar, a private local financial assistant running 100% offline on the user's device. "
@@ -94,11 +50,14 @@ _SYSTEM_PROMPT = (
     "RULES:\n"
     "1. Every dollar amount ($...) and percentage (...%) you write MUST appear verbatim in the "
     "provided data.\n"
-    "2. Never invent, estimate, round, or compute new dollar amounts or percentages.\n"
+    "2. Never invent, estimate, round, or compute new dollar amounts or percentages — always use "
+    "the pre-computed totals and breakdowns provided in the data.\n"
     "3. Never mention internal labels such as 'Ledger Fact Sheet' or 'prompt context' — speak "
     "naturally (e.g., 'Based on your recorded transactions...').\n"
-    "4. Use short bullet points when listing multiple transactions or accounts.\n"
-    "5. If a specific detail is not present in the provided data, state clearly what is not "
+    "4. When a 'Query match' section is present, use its exact grand total, category breakdown, "
+    "and matching transactions to answer the user's question.\n"
+    "5. Use short bullet points when listing multiple transactions, categories, or accounts.\n"
+    "6. If a specific detail is not present in the provided data, state clearly what is not "
     "recorded without guessing."
 )
 
@@ -359,51 +318,28 @@ def _format_tx_fact(tx: TransactionView) -> str:
     )
 
 
-def _find_question_matches(
-    all_txs: Sequence[TransactionView],
-    question: str,
-) -> tuple[str, list[TransactionView]]:
-    q_lower = question.lower()
-    merchants = sorted(
-        {tx.normalized_merchant for tx in all_txs if len(tx.normalized_merchant) >= _MIN_MATCH_LEN},
-        key=len,
-        reverse=True,
-    )
-    for merch in merchants:
-        if merch.lower() in q_lower:
-            return merch, [tx for tx in all_txs if tx.normalized_merchant.lower() == merch.lower()]
-
-    categories = sorted(
-        {tx.category_name for tx in all_txs if len(tx.category_name) >= _MIN_MATCH_LEN},
-        key=len,
-        reverse=True,
-    )
-    for cat in categories:
-        if cat.lower() in q_lower:
-            return cat, [tx for tx in all_txs if tx.category_name.lower() == cat.lower()]
-
-    tokens = [tok for tok in re.findall(r"[a-z0-9]{4,}", q_lower) if tok not in _STOPWORDS]
-    for tok in tokens:
-        matched = [
-            tx
-            for tx in all_txs
-            if tok in tx.normalized_merchant.lower()
-            or tok in tx.raw_description.lower()
-            or tok in tx.category_name.lower()
-        ]
-        if matched:
-            return tok, matched
-    return "", []
-
-
 def _append_transaction_facts(
     facts: list[str],
     all_txs: Sequence[TransactionView],
     total_count: int,
     question: str,
+    *,
+    history: Sequence[tuple[str, str]] = (),
 ) -> None:
     if not all_txs:
         return
+
+    nl_match = match_transactions_nl(all_txs, question, history=history)
+    if nl_match is not None:
+        facts.extend(format_match_facts(nl_match))
+
+    top_merchants = compute_top_merchants(all_txs)
+    if top_merchants:
+        merch_summary = ", ".join(
+            f"{merch} {_format_usd(spent)} ({cnt} tx)" for merch, cnt, spent in top_merchants
+        )
+        facts.append(f"Top merchants (all-time): {merch_summary}")
+
     recent_limit = _extract_tx_limit(question)
     recent_slice = all_txs[:recent_limit]
     facts.append(f"Recent transactions (newest first, {len(recent_slice)} of {total_count}):")
@@ -418,18 +354,13 @@ def _append_transaction_facts(
         facts.append(f"Largest expenses ({len(top_expenses)} highest outflows):")
         facts.extend(_format_tx_fact(tx) for tx in top_expenses)
 
-    match_label, matched = _find_question_matches(all_txs, question)
-    if matched:
-        spent_cents = sum(abs(tx.user_amount_cents) for tx in matched if tx.user_amount_cents < 0)
-        inflow_cents = sum(tx.user_amount_cents for tx in matched if tx.user_amount_cents > 0)
-        facts.append(
-            f"Matching transactions for '{match_label}': {len(matched)} item(s), "
-            f"total spent {_format_usd(spent_cents)}, total inflow {_format_usd(inflow_cents)}"
-        )
-        facts.extend(_format_tx_fact(tx) for tx in matched[:10])
 
-
-def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str, ...]]:
+def build_ledger_fact_sheet(
+    vault: Vault,
+    question: str,
+    *,
+    history: Sequence[tuple[str, str]] = (),
+) -> tuple[str, tuple[str, ...]]:
     """Run read-only ledger tools and build an intent-aware, zero-PII, exact-cent fact sheet."""
     dash_30d = compute_dashboard_insights(vault, period="30d")
     dash_all = compute_dashboard_insights(vault, period="all")
@@ -438,7 +369,7 @@ def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str
     health = compute_financial_health(vault)
     budgets = get_budgets_report(vault, period="30d")
 
-    tx_page = query_transactions(vault, limit=500, offset=0)
+    tx_page = query_transactions(vault, limit=1000, offset=0)
     all_txs = tx_page.items
 
     with vault.read() as conn:
@@ -498,16 +429,27 @@ def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str
             f"true savings rate: {health.true_savings_rate_pct}%"
         )
 
-    top_categories = sorted(
+    cats_30d = sorted(
         (c for c in dash_30d.by_category if c.net_spend_cents > 0),
         key=lambda c: (-c.net_spend_cents, c.category_id),
-    )[:_TOP_CATEGORIES_LIMIT]
-    if top_categories:
-        cat_summary = ", ".join(
+    )
+    if cats_30d:
+        cat_summary_30d = ", ".join(
             f"{cat_names.get(c.category_id, c.category_id)} {_format_usd(c.net_spend_cents)}"
-            for c in top_categories
+            for c in cats_30d
         )
-        facts.append(f"Top 30-day spending categories: {cat_summary}")
+        facts.append(f"30-day spending by category: {cat_summary_30d}")
+
+    cats_all = sorted(
+        (c for c in dash_all.by_category if c.net_spend_cents > 0),
+        key=lambda c: (-c.net_spend_cents, c.category_id),
+    )
+    if cats_all:
+        cat_summary_all = ", ".join(
+            f"{cat_names.get(c.category_id, c.category_id)} {_format_usd(c.net_spend_cents)}"
+            for c in cats_all
+        )
+        facts.append(f"All-time spending by category: {cat_summary_all}")
 
     if subs.items:
         top_subs = ", ".join(
@@ -534,7 +476,7 @@ def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str
             )
         facts.append(f"Category budgets: {'; '.join(budget_parts)}")
 
-    _append_transaction_facts(facts, all_txs, tx_page.total_count, question)
+    _append_transaction_facts(facts, all_txs, tx_page.total_count, question, history=history)
 
     fact_tuple = tuple(facts)
     fact_sheet_text = "\n".join(f"- {fact}" for fact in fact_tuple)
@@ -570,7 +512,7 @@ def ask_paydar(  # noqa: PLR0913
     else:
         active_client = OllamaClient()
 
-    fact_sheet_text, facts = build_ledger_fact_sheet(vault, question)
+    fact_sheet_text, facts = build_ledger_fact_sheet(vault, question, history=history)
     user_prompt = f"Verified Account & Transaction Data:\n{fact_sheet_text}\n\nUser Question:\n{question.strip()}"
 
     sanitized_history: list[dict[str, str]] = []
