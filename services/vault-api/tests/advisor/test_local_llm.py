@@ -650,3 +650,130 @@ def test_fact_sheet_includes_all_time_categories_and_top_merchants(tmp_path: Pat
     assert "Top merchants" in text
     assert "TRADER JOES" in text
     assert "$120.00" in text
+
+
+# -- 7. 2-Step Local LLM Query Planner + Exact-Cent Executor & Exclusions --
+
+
+def test_deterministic_eating_out_and_exclusions_exclude_groceries(tmp_path: Path) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+    # Eating out all-time = DoorDash Starbucks ($35.14) + Olive Garden ($85.00) + Blue Bottle ($15.00) + Chipotle ($30.00) = $165.14
+    # (excludes Trader Joes Groceries $120.00)
+    det_eat_out = ask_paydar(vault, "How much did I spend eating out?", use_ollama=False)
+    assert "$165.14" in det_eat_out.answer
+    assert "TRADER JOES" not in det_eat_out.answer
+
+    det_excl = ask_paydar(vault, "How much on food without groceries?", use_ollama=False)
+    assert "$165.14" in det_excl.answer
+    assert "TRADER JOES" not in det_excl.answer
+
+
+def test_two_step_llm_query_planner_executes_exact_cent_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+    calls: list[dict[str, Any]] = []
+
+    def fake_urlopen(req: Any, timeout: int) -> _FakeHttpResponse:
+        body = json.loads(req.data.decode("utf-8"))
+        calls.append(body)
+        # Call 1: JSON Query Planner selects only bought-outside (excludes groceries)
+        if body.get("format") == "json":
+            return _FakeHttpResponse(
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "needs_transaction_query": True,
+                                "label": "Eating Out (Bought Outside)",
+                                "include_categories": [
+                                    "restaurants_dining",
+                                    "food_delivery",
+                                    "coffee_bars",
+                                ],
+                                "exclude_categories": ["groceries"],
+                                "include_merchants": [],
+                                "exclude_merchants": [],
+                                "period": "all",
+                                "direction": "outflow",
+                            }
+                        ),
+                    }
+                }
+            )
+        # Call 2: Grounded natural-language answer using exact Python-computed total ($165.14)
+        return _FakeHttpResponse(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "Excluding groceries, you spent $165.14 eating out across 4 transactions.",
+                }
+            }
+        )
+
+    monkeypatch.setattr("paydar.advisor.local_llm.urlopen", fake_urlopen)
+
+    result = ask_paydar(
+        vault,
+        "Only bought outside",
+        use_ollama=True,
+        history=(
+            ("user", "How much did I spend on food overall?"),
+            ("assistant", "Overall you spent $285.14 on Food & Dining."),
+        ),
+    )
+
+    assert len(calls) == 2
+    assert calls[0].get("format") == "json"
+    assert "format" not in calls[1]
+    assert result.engine == "ollama"
+    assert result.grounded is True
+    assert "$165.14" in result.answer
+    assert any("$165.14" in f for f in result.facts_used)
+
+
+def test_two_step_llm_query_planner_catches_cafe_merchants_by_world_knowledge(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    vault = _new_food_and_coffee_vault(tmp_path)
+
+    def fake_urlopen(req: Any, timeout: int) -> _FakeHttpResponse:
+        body = json.loads(req.data.decode("utf-8"))
+        if body.get("format") == "json":
+            return _FakeHttpResponse(
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "needs_transaction_query": True,
+                                "label": "Drinks & Coffee",
+                                "include_categories": ["coffee_bars"],
+                                "exclude_categories": [],
+                                "include_merchants": ["DOORDASH STARBUCKS"],
+                                "exclude_merchants": [],
+                                "period": "all",
+                                "direction": "outflow",
+                            }
+                        ),
+                    }
+                }
+            )
+        return _FakeHttpResponse(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "You spent $50.14 on drinks and coffee (DOORDASH STARBUCKS $35.14 and BLUE BOTTLE $15.00).",
+                }
+            }
+        )
+
+    monkeypatch.setattr("paydar.advisor.local_llm.urlopen", fake_urlopen)
+
+    result = ask_paydar(vault, "How much for drinks?", use_ollama=True)
+    assert result.engine == "ollama"
+    assert result.grounded is True
+    assert "$50.14" in result.answer

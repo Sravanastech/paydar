@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Any, Literal
 
 from paydar.advisor.transactions import TransactionView
 
@@ -176,6 +177,26 @@ SEMANTIC_DOMAINS: tuple[SemanticDomain, ...] = (
         specific=True,
     ),
     SemanticDomain(
+        name="Eating Out",
+        triggers=frozenset(
+            {
+                "eat out",
+                "eating out",
+                "dining out",
+                "bought outside",
+                "outside",
+                "takeout",
+                "take-out",
+                "ready to eat",
+                "restaurant",
+                "restaurants",
+                "fast food",
+            }
+        ),
+        category_ids=frozenset({"restaurants_dining", "food_delivery", "coffee_bars"}),
+        specific=True,
+    ),
+    SemanticDomain(
         name="Food & Dining",
         triggers=frozenset(
             {
@@ -185,10 +206,6 @@ SEMANTIC_DOMAINS: tuple[SemanticDomain, ...] = (
                 "meal",
                 "meals",
                 "dining",
-                "restaurant",
-                "restaurants",
-                "takeout",
-                "take-out",
                 "delivery",
                 "drink",
                 "drinks",
@@ -199,7 +216,6 @@ SEMANTIC_DOMAINS: tuple[SemanticDomain, ...] = (
                 "breakfast",
                 "snack",
                 "snacks",
-                "fast food",
                 "bar",
                 "bars",
             }
@@ -577,9 +593,156 @@ def _match_domains(q_lower: str, words: set[str]) -> list[SemanticDomain]:
         if hit:
             matched.append(domain)
 
-    # If a specific domain (e.g. Coffee & Cafes) matched alongside a broad parent only via
-    # a shared word, keep both if the broad domain had its own explicit trigger (e.g. "food").
+    # If a specific domain (e.g. Eating Out or Coffee & Cafes) matched alongside Food & Dining,
+    # prefer the specific domain unless the user explicitly asked for "food" or "groceries".
+    specific_hits = [d for d in matched if d.specific]
+    if (
+        specific_hits
+        and "food" not in words
+        and "groceries" not in words
+        and "grocery" not in words
+    ):
+        return specific_hits
     return matched
+
+
+_EXCLUSION_RE = re.compile(r"\b(?:without|excluding|except|minus|not)\s+([a-z0-9\s]{2,40})")
+
+
+def _apply_exclusions(
+    txs: list[TransactionView],
+    q_lower: str,
+) -> tuple[list[TransactionView], str]:
+    """Remove transactions matching 'without/excluding/except <term>' from matched rows."""
+    excl_terms: list[str] = []
+    for match in _EXCLUSION_RE.finditer(q_lower):
+        chunk = match.group(1).strip()
+        for tok in re.findall(r"[a-z0-9]{3,}", chunk):
+            if tok not in _STOPWORDS:
+                excl_terms.append(tok)
+    if not excl_terms:
+        return txs, ""
+
+    needles = {t for t in excl_terms} | {_stem_token(t) for t in excl_terms}
+    kept = [
+        tx
+        for tx in txs
+        if not any(
+            st in tx.category_id.lower()
+            or st in tx.category_name.lower()
+            or st in tx.normalized_merchant.lower()
+            or st in tx.raw_description.lower()
+            for st in needles
+        )
+    ]
+    return kept, f" (excluding {', '.join(dict.fromkeys(excl_terms))})"
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerQueryPlan:
+    """Structured read-only filter plan produced by the local LLM for exact-cent execution."""
+
+    needs_transaction_query: bool
+    label: str
+    include_categories: tuple[str, ...] = ()
+    exclude_categories: tuple[str, ...] = ()
+    include_merchants: tuple[str, ...] = ()
+    exclude_merchants: tuple[str, ...] = ()
+    period: str = "all"
+    direction: Literal["all", "outflow", "inflow"] = "outflow"
+
+
+def _as_str_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(item).strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def parse_query_plan(raw: dict[str, Any]) -> LedgerQueryPlan | None:
+    """Validate and convert raw JSON from the local LLM planner into a frozen LedgerQueryPlan."""
+    needs = bool(raw.get("needs_transaction_query", False))
+    if not needs:
+        return LedgerQueryPlan(needs_transaction_query=False, label="")
+
+    label_raw = raw.get("label")
+    label = str(label_raw).strip() if isinstance(label_raw, str) and label_raw.strip() else "Query"
+    period_raw = raw.get("period")
+    period = (
+        str(period_raw).strip() if isinstance(period_raw, str) and period_raw.strip() else "all"
+    )
+    dir_raw = str(raw.get("direction", "outflow")).strip().lower()
+    direction: Literal["all", "outflow", "inflow"] = (
+        dir_raw if dir_raw in {"all", "outflow", "inflow"} else "outflow"  # type: ignore[assignment]
+    )
+
+    return LedgerQueryPlan(
+        needs_transaction_query=True,
+        label=label[:80],
+        include_categories=_as_str_tuple(raw.get("include_categories")),
+        exclude_categories=_as_str_tuple(raw.get("exclude_categories")),
+        include_merchants=_as_str_tuple(raw.get("include_merchants")),
+        exclude_merchants=_as_str_tuple(raw.get("exclude_merchants")),
+        period=period[:40],
+        direction=direction,
+    )
+
+
+def _matches_cat_list(tx: TransactionView, cats: tuple[str, ...]) -> bool:
+    cid = tx.category_id.lower()
+    cname = tx.category_name.lower()
+    return any(c.lower() in {cid, cname} or c.lower() in cname for c in cats)
+
+
+def _matches_merch_list(tx: TransactionView, merchants: tuple[str, ...]) -> bool:
+    haystack = f"{tx.normalized_merchant} {tx.raw_description}".lower()
+    return any(m.lower() in haystack for m in merchants)
+
+
+def execute_query_plan(
+    all_txs: Sequence[TransactionView],
+    plan: LedgerQueryPlan,
+) -> NaturalQueryMatch | None:
+    """Deterministically execute a LedgerQueryPlan in exact integer cents."""
+    if not plan.needs_transaction_query or not all_txs:
+        return None
+    if not plan.include_categories and not plan.include_merchants and plan.period.lower() == "all":
+        return None
+
+    period_label = "all time"
+    scoped_txs: list[TransactionView] = list(all_txs)
+    if plan.period.lower() not in {"all", "all time", "overall"}:
+        period_label, scoped_txs = extract_period_filter(plan.period, all_txs)
+
+    matched: list[TransactionView] = []
+    for tx in scoped_txs:
+        if tx.category_id == "internal_transfer":
+            continue
+        if plan.direction == "outflow" and tx.user_amount_cents >= 0:
+            continue
+        if plan.direction == "inflow" and tx.user_amount_cents <= 0:
+            continue
+
+        has_include = bool(plan.include_categories or plan.include_merchants)
+        if has_include:
+            cat_ok = bool(plan.include_categories) and _matches_cat_list(
+                tx, plan.include_categories
+            )
+            merch_ok = bool(plan.include_merchants) and _matches_merch_list(
+                tx, plan.include_merchants
+            )
+            if not (cat_ok or merch_ok):
+                continue
+
+        if plan.exclude_categories and _matches_cat_list(tx, plan.exclude_categories):
+            continue
+        if plan.exclude_merchants and _matches_merch_list(tx, plan.exclude_merchants):
+            continue
+
+        matched.append(tx)
+
+    if not matched:
+        return None
+    return _build_match_summary(plan.label, period_label, matched)
 
 
 def _tx_matches_domain(tx: TransactionView, domain: SemanticDomain) -> bool:
@@ -736,7 +899,13 @@ def match_transactions_nl(
     if domains:
         labels, matched = _match_by_domains(non_transfer_txs, domains)
         if matched:
-            return _build_match_summary(" + ".join(labels), period_label, matched)
+            filtered, excl_suffix = _apply_exclusions(matched, q_lower)
+            if filtered:
+                return _build_match_summary(
+                    f"{' + '.join(labels)}{excl_suffix}",
+                    period_label,
+                    filtered,
+                )
 
     entity_labels, entity_matched = _match_exact_entities(non_transfer_txs, q_lower)
     if entity_matched:

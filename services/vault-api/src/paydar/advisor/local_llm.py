@@ -6,16 +6,20 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from paydar.advisor.engine import compute_financial_health
 from paydar.advisor.nl_query import (
+    LedgerQueryPlan,
+    NaturalQueryMatch,
     compute_top_merchants,
+    execute_query_plan,
     format_match_facts,
     match_transactions_nl,
+    parse_query_plan,
 )
 from paydar.advisor.planner import (
     answer_local_question,
@@ -59,6 +63,30 @@ _SYSTEM_PROMPT = (
     "5. Use short bullet points when listing multiple transactions, categories, or accounts.\n"
     "6. If a specific detail is not present in the provided data, state clearly what is not "
     "recorded without guessing."
+)
+
+
+_PLANNER_SYSTEM_PROMPT = (
+    "You are a financial ledger query planner. Given the user's question, conversation history, "
+    "available category IDs, and distinct merchants in the vault, return ONLY a JSON object with:\n"
+    '{"needs_transaction_query": true|false, "label": "short topic name", '
+    '"include_categories": ["category_id", ...], "exclude_categories": ["category_id", ...], '
+    '"include_merchants": ["exact merchant from list", ...], "exclude_merchants": [], '
+    '"period": "all"|"30d"|"YYYY-MM"|"YYYY"|"this month"|"last month", '
+    '"direction": "outflow"|"inflow"|"all"}\n'
+    "RULES:\n"
+    "1. Set needs_transaction_query=true whenever the user asks how much they spent/earned on a "
+    "topic, category, merchant, drink/coffee/food/eat-out/shopping/travel, or refines/excludes "
+    "part of a prior answer (e.g. 'only bought outside' -> include restaurants_dining, "
+    "food_delivery, coffee_bars and exclude groceries).\n"
+    "2. Use real-world knowledge on the merchant list: for a specific sub-topic like 'drinks', "
+    "'coffee', or 'desserts', do NOT include broad categories like restaurants_dining or "
+    "food_delivery — instead set include_categories to ['coffee_bars'] and list ONLY the "
+    "specific matching merchants (e.g. Starbucks, Crepes, Boba, Cafe) in include_merchants.\n"
+    "3. For 'eat out' / 'dining out' / 'bought outside', exclude groceries. For 'food overall', "
+    "include groceries, restaurants_dining, food_delivery, coffee_bars.\n"
+    "4. Set needs_transaction_query=false for general macro questions (net worth, safe-to-spend, "
+    "50/30/20, last N transactions, subscriptions audit)."
 )
 
 
@@ -206,6 +234,51 @@ class OllamaClient:
             raise OllamaError("Local Ollama response missing string 'message.content'")
         return content.strip()
 
+    def chat_json(self, messages: Sequence[dict[str, str]]) -> dict[str, Any] | None:
+        """Send a JSON-formatted, think-disabled, temperature=0 request and parse the JSON object."""
+        url = self._endpoint("/api/chat")
+        payload: dict[str, object] = {
+            "model": self.config.model,
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {
+                "temperature": 0,
+                "num_ctx": self.config.num_ctx,
+            },
+            "messages": list(messages),
+        }
+        body = json.dumps(payload).encode("utf-8")
+        req = Request(  # noqa: S310
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=self.config.timeout_seconds) as resp:  # noqa: S310
+                raw_body = resp.read().decode("utf-8")
+            parsed = json.loads(raw_body)
+            if not isinstance(parsed, dict):
+                return None
+            message = parsed.get("message")
+            if not isinstance(message, dict):
+                return None
+            content = message.get("content")
+            if not isinstance(content, str) or not content.strip():
+                return None
+            decoded = json.loads(content)
+            return decoded if isinstance(decoded, dict) else None
+        except (
+            URLError,
+            TimeoutError,
+            OSError,
+            RuntimeError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ):
+            return None
+
     def chat(self, system_prompt: str, user_prompt: str) -> str:
         """Send a single-turn, think-disabled, temperature=0 chat request to local Ollama."""
         return self.chat_messages(
@@ -318,18 +391,61 @@ def _format_tx_fact(tx: TransactionView) -> str:
     )
 
 
+_MAX_PLANNER_MERCHANTS = 80
+_MAX_PLANNER_HISTORY = 4
+
+
+def _build_planner_catalog(all_txs: Sequence[TransactionView]) -> str:
+    cats = sorted({(tx.category_id, tx.category_name) for tx in all_txs})
+    cat_lines = ", ".join(f"{cid} ({cname})" for cid, cname in cats)
+    merch_seen: dict[str, str] = {}
+    for tx in all_txs:
+        if tx.category_id == "internal_transfer":
+            continue
+        if tx.normalized_merchant not in merch_seen:
+            merch_seen[tx.normalized_merchant] = tx.category_id
+        if len(merch_seen) >= _MAX_PLANNER_MERCHANTS:
+            break
+    merch_lines = ", ".join(f"{m} [{cid}]" for m, cid in merch_seen.items())
+    return f"Categories: {cat_lines}\nMerchants: {merch_lines}"
+
+
+def _plan_ledger_query(
+    client: OllamaClient,
+    all_txs: Sequence[TransactionView],
+    question: str,
+    history: Sequence[tuple[str, str]],
+) -> LedgerQueryPlan | None:
+    if not all_txs:
+        return None
+    catalog = _build_planner_catalog(all_txs)
+    planner_messages: list[dict[str, str]] = [{"role": "system", "content": _PLANNER_SYSTEM_PROMPT}]
+    for role, content in list(history)[-_MAX_PLANNER_HISTORY:]:
+        if role in {"user", "assistant"} and content.strip():
+            planner_messages.append({"role": role, "content": content.strip()[:400]})
+    planner_messages.append(
+        {
+            "role": "user",
+            "content": f"{catalog}\n\nUser Question: {question.strip()}",
+        }
+    )
+    raw = client.chat_json(planner_messages)
+    if raw is None:
+        return None
+    return parse_query_plan(raw)
+
+
 def _append_transaction_facts(
     facts: list[str],
     all_txs: Sequence[TransactionView],
     total_count: int,
     question: str,
     *,
-    history: Sequence[tuple[str, str]] = (),
+    nl_match: NaturalQueryMatch | None = None,
 ) -> None:
     if not all_txs:
         return
 
-    nl_match = match_transactions_nl(all_txs, question, history=history)
     if nl_match is not None:
         facts.extend(format_match_facts(nl_match))
 
@@ -360,6 +476,7 @@ def build_ledger_fact_sheet(
     question: str,
     *,
     history: Sequence[tuple[str, str]] = (),
+    precomputed_match: NaturalQueryMatch | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Run read-only ledger tools and build an intent-aware, zero-PII, exact-cent fact sheet."""
     dash_30d = compute_dashboard_insights(vault, period="30d")
@@ -476,11 +593,48 @@ def build_ledger_fact_sheet(
             )
         facts.append(f"Category budgets: {'; '.join(budget_parts)}")
 
-    _append_transaction_facts(facts, all_txs, tx_page.total_count, question, history=history)
+    resolved_match = (
+        precomputed_match
+        if precomputed_match is not None
+        else match_transactions_nl(all_txs, question, history=history)
+    )
+    _append_transaction_facts(
+        facts,
+        all_txs,
+        tx_page.total_count,
+        question,
+        nl_match=resolved_match,
+    )
 
     fact_tuple = tuple(facts)
     fact_sheet_text = "\n".join(f"- {fact}" for fact in fact_tuple)
     return fact_sheet_text, fact_tuple
+
+
+def _resolve_ollama_client(
+    client: OllamaClient | None,
+    model: str | None,
+) -> OllamaClient:
+    if client is not None:
+        return client
+    if model is not None and model.strip():
+        return OllamaClient(OllamaConfig(model=model.strip()))
+    return OllamaClient()
+
+
+def _run_planner_if_live(
+    active_client: OllamaClient,
+    vault: Vault,
+    question: str,
+    history: Sequence[tuple[str, str]],
+) -> NaturalQueryMatch | None:
+    if type(active_client) is not OllamaClient:
+        return None
+    tx_page = query_transactions(vault, limit=1000, offset=0)
+    plan = _plan_ledger_query(active_client, tx_page.items, question, history)
+    if plan is not None and plan.needs_transaction_query:
+        return execute_query_plan(tx_page.items, plan)
+    return None
 
 
 def ask_paydar(  # noqa: PLR0913
@@ -505,14 +659,15 @@ def ask_paydar(  # noqa: PLR0913
             fallback_reason=None,
         )
 
-    if client is not None:
-        active_client = client
-    elif model is not None and model.strip():
-        active_client = OllamaClient(OllamaConfig(model=model.strip()))
-    else:
-        active_client = OllamaClient()
+    active_client = _resolve_ollama_client(client, model)
+    precomputed_match = _run_planner_if_live(active_client, vault, question, history)
 
-    fact_sheet_text, facts = build_ledger_fact_sheet(vault, question, history=history)
+    fact_sheet_text, facts = build_ledger_fact_sheet(
+        vault,
+        question,
+        history=history,
+        precomputed_match=precomputed_match,
+    )
     user_prompt = f"Verified Account & Transaction Data:\n{fact_sheet_text}\n\nUser Question:\n{question.strip()}"
 
     sanitized_history: list[dict[str, str]] = []
