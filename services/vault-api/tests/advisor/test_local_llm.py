@@ -376,3 +376,107 @@ def test_ask_paydar_falls_back_when_ollama_unavailable(tmp_path: Path) -> None:
     assert result.fallback_reason == "ollama_unavailable"
     assert result.ungrounded_numbers == ()
     assert "$5,000.00" in result.answer
+
+
+# -- 5. Intent-Scoped Ledger Queries, Multi-Turn History & Model Override --
+
+
+def test_build_ledger_fact_sheet_includes_recent_transactions_and_accounts(tmp_path: Path) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    text, facts = build_ledger_fact_sheet(vault, "What were my last 3 transactions?")
+
+    assert "Recent transactions" in text
+    assert "STREAMING PLUS" in text
+    assert "ACME CORP" in text
+    assert "CITY APARTMENTS" in text
+    assert "$200.00" in text
+    assert "$1,800.00" in text
+    assert "$4,000.00" in text
+    assert "Primary Checking" in text
+    assert "acc_chk_001" not in text
+    assert any("STREAMING PLUS" in f for f in facts)
+
+
+def test_build_ledger_fact_sheet_includes_merchant_search_and_largest_expenses(
+    tmp_path: Path,
+) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    text_merch, _ = build_ledger_fact_sheet(vault, "How much did I spend at Streaming Plus?")
+    assert "Matching transactions" in text_merch
+    assert "STREAMING PLUS" in text_merch
+    assert "$200.00" in text_merch
+
+    text_big, _ = build_ledger_fact_sheet(vault, "What are my biggest expenses?")
+    assert "Largest expenses" in text_big
+    assert "CITY APARTMENTS" in text_big
+    assert "$1,800.00" in text_big
+
+
+def test_deterministic_fallback_answers_recent_transactions_and_largest_expenses(
+    tmp_path: Path,
+) -> None:
+    vault = _new_seeded_vault(tmp_path)
+
+    recent = ask_paydar(vault, "What were my last 2 transactions?", use_ollama=False)
+    assert recent.engine == "deterministic"
+    assert recent.grounded is True
+    assert "STREAMING PLUS" in recent.answer
+    assert "ACME CORP" in recent.answer
+    assert "CITY APARTMENTS" not in recent.answer
+
+    biggest = ask_paydar(vault, "What are my biggest expenses?", use_ollama=False)
+    assert biggest.engine == "deterministic"
+    assert "CITY APARTMENTS" in biggest.answer
+    assert "$1,800.00" in biggest.answer
+
+    merchant = ask_paydar(vault, "How much did I spend at Streaming Plus?", use_ollama=False)
+    assert merchant.engine == "deterministic"
+    assert "STREAMING PLUS" in merchant.answer
+    assert "$200.00" in merchant.answer
+
+
+def test_ask_paydar_passes_history_and_model_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    vault = _new_seeded_vault(tmp_path)
+    captured: dict[str, Any] = {}
+
+    def fake_urlopen(req: Any, timeout: int) -> _FakeHttpResponse:
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return _FakeHttpResponse(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "Your largest recent expense was CITY APARTMENTS for $1,800.00.",
+                }
+            }
+        )
+
+    monkeypatch.setattr("paydar.advisor.local_llm.urlopen", fake_urlopen)
+
+    result = ask_paydar(
+        vault,
+        "Which of those was the largest?",
+        use_ollama=True,
+        model="gemma4:12b-it-qat",
+        history=(
+            ("user", "What were my last 3 transactions?"),
+            ("assistant", "They were STREAMING PLUS, ACME CORP, and CITY APARTMENTS."),
+        ),
+    )
+
+    assert result.engine == "ollama"
+    assert result.model == "gemma4:12b-it-qat"
+    assert result.grounded is True
+    assert "$1,800.00" in result.answer
+    assert captured["body"]["model"] == "gemma4:12b-it-qat"
+    messages = captured["body"]["messages"]
+    assert messages[0]["role"] == "system"
+    assert messages[1] == {"role": "user", "content": "What were my last 3 transactions?"}
+    assert messages[2] == {
+        "role": "assistant",
+        "content": "They were STREAMING PLUS, ACME CORP, and CITY APARTMENTS.",
+    }
+    assert messages[3]["role"] == "user"
+    assert "Which of those was the largest?" in messages[3]["content"]

@@ -119,9 +119,16 @@ class DebtPlanBody(_StrictBody):
     extra_monthly_cents: int = Field(ge=0, default=0)
 
 
+class ChatTurnBody(_StrictBody):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class AskBody(_StrictBody):
     question: str = Field(min_length=1, max_length=400)
     use_ollama: bool = True
+    model: str | None = Field(default=None, min_length=1, max_length=120)
+    history: list[ChatTurnBody] = Field(default_factory=list, max_length=12)
 
 
 class UpdateTransactionBody(_StrictBody):
@@ -973,7 +980,13 @@ def create_app(  # noqa: PLR0915
     def post_advisor_ask(body: AskBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
-            result = ask_paydar(vault, body.question, use_ollama=body.use_ollama)
+            result = ask_paydar(
+                vault,
+                body.question,
+                use_ollama=body.use_ollama,
+                model=body.model,
+                history=[(turn.role, turn.content) for turn in body.history],
+            )
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
 

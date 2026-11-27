@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -16,6 +17,7 @@ from paydar.advisor.engine import (
 from paydar.advisor.engine import (
     monthly_pretax_savings_cents as _engine_monthly_pretax_savings_cents,
 )
+from paydar.advisor.transactions import TransactionView, query_transactions
 from paydar.insights.safe_to_spend import (
     compute_budget_progress,
     compute_dashboard_insights,
@@ -738,13 +740,226 @@ def _answer_overview(vault: Vault) -> GroundedAnswer:
     return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
 
 
+_COUNT_RE_PATTERN = r"\b(?:last|recent|latest|top|biggest|largest|past|first)\s+(\d{1,2})\b"
+_DEFAULT_RECENT_COUNT = 5
+_MAX_RECENT_COUNT = 20
+_MIN_MATCH_LEN = 3
+_STOPWORDS = frozenset(
+    {
+        "what",
+        "were",
+        "was",
+        "are",
+        "is",
+        "my",
+        "the",
+        "for",
+        "how",
+        "much",
+        "did",
+        "spend",
+        "spent",
+        "spending",
+        "pay",
+        "paid",
+        "transactions",
+        "transaction",
+        "purchases",
+        "purchase",
+        "charges",
+        "charge",
+        "expenses",
+        "expense",
+        "last",
+        "recent",
+        "latest",
+        "show",
+        "list",
+        "give",
+        "tell",
+        "about",
+        "this",
+        "that",
+        "from",
+        "with",
+        "have",
+        "been",
+        "total",
+        "all",
+        "any",
+        "month",
+        "year",
+    }
+)
+
+
+def _extract_requested_count(question: str, default: int = _DEFAULT_RECENT_COUNT) -> int:
+    match = re.search(_COUNT_RE_PATTERN, question.lower())
+    if not match:
+        return default
+    return max(1, min(_MAX_RECENT_COUNT, int(match.group(1))))
+
+
+def _format_tx_line(tx: TransactionView) -> str:
+    if tx.direction == "transfer":
+        amt = f"↔ {_format_usd(abs(tx.user_amount_cents))}"
+    elif tx.user_amount_cents > 0:
+        amt = f"+{_format_usd(tx.user_amount_cents)}"
+    else:
+        amt = _format_usd(tx.user_amount_cents)
+    return (
+        f"{tx.tx_date} · {tx.normalized_merchant} · {amt} ({tx.category_name}, {tx.account_label})"
+    )
+
+
+def _answer_recent_transactions(vault: Vault, question: str) -> GroundedAnswer:
+    count = _extract_requested_count(question)
+    page = query_transactions(vault, limit=count, offset=0)
+    if not page.items:
+        return GroundedAnswer(
+            answer="No transactions are recorded in your vault yet.",
+            facts_used=("transaction_count=0",),
+            offline=True,
+        )
+    lines = [_format_tx_line(tx) for tx in page.items]
+    answer = f"Your last {len(page.items)} transaction(s):\n" + "\n".join(
+        f"• {line}" for line in lines
+    )
+    facts = (f"Showing {len(page.items)} of {page.total_count} transactions", *lines)
+    return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
+
+
+def _answer_largest_expenses(vault: Vault, question: str) -> GroundedAnswer:
+    count = _extract_requested_count(question)
+    page = query_transactions(vault, direction="outflow", limit=500, offset=0)
+    expenses = [tx for tx in page.items if tx.category_id != "internal_transfer"]
+    expenses.sort(key=lambda tx: (-abs(tx.user_amount_cents), tx.tx_date), reverse=False)
+    top = expenses[:count]
+    if not top:
+        return GroundedAnswer(
+            answer="No outflow expenses are recorded in your vault yet.",
+            facts_used=("expense_count=0",),
+            offline=True,
+        )
+    lines = [_format_tx_line(tx) for tx in top]
+    answer = f"Your top {len(top)} largest expense(s):\n" + "\n".join(f"• {line}" for line in lines)
+    facts = (f"Top {len(top)} of {len(expenses)} recorded expenses", *lines)
+    return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
+
+
+def _answer_accounts(vault: Vault) -> GroundedAnswer:
+    nw = compute_net_worth(vault)
+    if not nw.accounts:
+        return GroundedAnswer(
+            answer="No active accounts are recorded in your vault yet.",
+            facts_used=("account_count=0",),
+            offline=True,
+        )
+    lines = [
+        f"{acct.display_label} ({acct.account_type}): {_format_usd(acct.balance_cents)}"
+        for acct in nw.accounts
+    ]
+    answer = (
+        f"Active accounts as of {nw.as_of} (net worth {_format_usd(nw.net_worth_cents)}):\n"
+        + "\n".join(f"• {line}" for line in lines)
+    )
+    facts = (f"Net worth: {_format_usd(nw.net_worth_cents)}", *lines)
+    return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
+
+
+def _find_matching_transactions(vault: Vault, question: str) -> tuple[str, list[TransactionView]]:
+    q_lower = question.lower()
+    page = query_transactions(vault, limit=500, offset=0)
+    if not page.items:
+        return "", []
+
+    # 1. Exact merchant or category substring match present in the question
+    merchants = sorted(
+        {
+            tx.normalized_merchant
+            for tx in page.items
+            if len(tx.normalized_merchant) >= _MIN_MATCH_LEN
+        },
+        key=len,
+        reverse=True,
+    )
+    for merch in merchants:
+        if merch.lower() in q_lower:
+            matched = [tx for tx in page.items if tx.normalized_merchant.lower() == merch.lower()]
+            return merch, matched
+
+    categories = sorted(
+        {tx.category_name for tx in page.items if len(tx.category_name) >= _MIN_MATCH_LEN},
+        key=len,
+        reverse=True,
+    )
+    for cat in categories:
+        if cat.lower() in q_lower:
+            matched = [tx for tx in page.items if tx.category_name.lower() == cat.lower()]
+            return cat, matched
+
+    # 2. Significant token fallback (>= 4 chars, not a stopword)
+    tokens = [tok for tok in re.findall(r"[a-z0-9]{4,}", q_lower) if tok not in _STOPWORDS]
+    for tok in tokens:
+        matched = [
+            tx
+            for tx in page.items
+            if tok in tx.normalized_merchant.lower()
+            or tok in tx.raw_description.lower()
+            or tok in tx.category_name.lower()
+        ]
+        if matched:
+            return tok, matched
+    return "", []
+
+
+def _answer_merchant_or_category(
+    vault: Vault, label: str, matched: list[TransactionView]
+) -> GroundedAnswer:
+    outflow_cents = sum(abs(tx.user_amount_cents) for tx in matched if tx.user_amount_cents < 0)
+    inflow_cents = sum(tx.user_amount_cents for tx in matched if tx.user_amount_cents > 0)
+    net_cents = sum(tx.user_amount_cents for tx in matched)
+    recent_lines = [_format_tx_line(tx) for tx in matched[:5]]
+    summary_parts = [f"Found {len(matched)} transaction(s) matching '{label}'"]
+    if outflow_cents > 0:
+        summary_parts.append(f"total spent {_format_usd(outflow_cents)}")
+    if inflow_cents > 0:
+        summary_parts.append(f"total inflow {_format_usd(inflow_cents)}")
+    if outflow_cents == 0 and inflow_cents == 0:
+        summary_parts.append(f"net {_format_usd(net_cents)}")
+    answer = ", ".join(summary_parts) + ":\n" + "\n".join(f"• {line}" for line in recent_lines)
+    facts = (
+        f"Matching '{label}': {len(matched)} item(s), spent {_format_usd(outflow_cents)}, net {_format_usd(net_cents)}",
+        *recent_lines,
+    )
+    return GroundedAnswer(answer=answer, facts_used=facts, offline=True)
+
+
 _INTENT_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        (
+            "last ",
+            "recent ",
+            "latest ",
+            "recent transaction",
+            "last transaction",
+            "latest transaction",
+            "recent purchase",
+            "recent charge",
+        ),
+        "recent_transactions",
+    ),
+    (
+        ("biggest", "largest", "highest", "most expensive", "top expense", "top purchase"),
+        "largest_expenses",
+    ),
     (("safe to spend", "safe-to-spend", "sts", "can i spend"), "safe_to_spend"),
     (("subscription", "recurring", "ai tool", "streaming", "price hike"), "subscriptions"),
     (("emergency", "runway", "rainy day"), "emergency_fund"),
     (("50/30/20", "50-30-20", "savings rate", "saving", "health score"), "savings"),
     (("fee", "interest"), "fees"),
-    (("net worth", "asset", "liabilit", "balance", "debt"), "net_worth"),
+    (("account balance", "accounts", "my accounts", "balances"), "accounts"),
+    (("net worth", "asset", "liabilit", "debt"), "net_worth"),
     (("income", "paycheck", "salary", "earn"), "income"),
     (("spend", "spending", "top categor", "expense", "category", "categories"), "spend"),
 )
@@ -753,21 +968,40 @@ _INTENT_ROUTES: tuple[tuple[tuple[str, ...], str], ...] = (
 def answer_local_question(vault: Vault, question: str) -> GroundedAnswer:
     """Answer a personal-finance question 100% offline using exact vault ledger figures."""
     q = question.strip().lower()
-    matched_intent = "overview"
-    for keywords, intent in _INTENT_ROUTES:
-        if any(kw in q for kw in keywords):
-            matched_intent = intent
-            break
 
+    # Check explicit transaction-list / largest-expense intents first
+    if any(kw in q for kw in _INTENT_ROUTES[0][0]) and any(
+        w in q for w in ("transaction", "purchase", "charge", "activity", "payment", "entry")
+    ):
+        return _answer_recent_transactions(vault, question)
+    if any(kw in q for kw in _INTENT_ROUTES[1][0]):
+        return _answer_largest_expenses(vault, question)
+
+    # Check dedicated macro intents before merchant/category search
     handlers = {
         "safe_to_spend": _answer_safe_to_spend,
         "subscriptions": _answer_subscriptions,
         "emergency_fund": _answer_emergency_fund,
         "savings": _answer_savings_and_ratio,
         "fees": _answer_fees_and_interest,
+        "accounts": _answer_accounts,
         "net_worth": _answer_net_worth,
         "income": _answer_income,
         "spend": _answer_spend_and_categories,
         "overview": _answer_overview,
     }
-    return handlers[matched_intent](vault)
+    for keywords, intent in _INTENT_ROUTES[2:]:
+        if intent == "spend":
+            continue
+        if any(kw in q for kw in keywords):
+            return handlers[intent](vault)
+
+    # Check if the user asked about a specific merchant or category name in their ledger
+    label, matched = _find_matching_transactions(vault, question)
+    if matched:
+        return _answer_merchant_or_category(vault, label, matched)
+
+    if any(kw in q for kw in _INTENT_ROUTES[-1][0]):
+        return _answer_spend_and_categories(vault)
+
+    return _answer_overview(vault)

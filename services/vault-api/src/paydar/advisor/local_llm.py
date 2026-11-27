@@ -16,7 +16,9 @@ from paydar.advisor.planner import (
     answer_local_question,
     compute_net_worth,
     compute_subscriptions_audit,
+    get_budgets_report,
 )
+from paydar.advisor.transactions import TransactionView, query_transactions
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.store.repos import Repos
 from paydar.store.vault import Vault
@@ -27,20 +29,77 @@ _STATUS_TIMEOUT_SECONDS = 2
 _CENTS_PER_DOLLAR = 100
 _TOP_CATEGORIES_LIMIT = 5
 _TOP_SUBSCRIPTIONS_LIMIT = 5
+_DEFAULT_RECENT_TX_LIMIT = 15
+_MAX_RECENT_TX_LIMIT = 25
+_TOP_EXPENSES_LIMIT = 8
+_MIN_MATCH_LEN = 3
+_MAX_HISTORY_TURNS = 6
+_MAX_HISTORY_CONTENT_LEN = 1200
 
 _CURRENCY_RE = re.compile(r"\$\d[\d,]*(?:\.\d{1,2})?")
 _PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?%")
+_COUNT_RE = re.compile(r"\b(?:last|recent|latest|top|biggest|largest|past|first)\s+(\d{1,2})\b")
+_STOPWORDS = frozenset(
+    {
+        "what",
+        "were",
+        "was",
+        "are",
+        "is",
+        "my",
+        "the",
+        "for",
+        "how",
+        "much",
+        "did",
+        "spend",
+        "spent",
+        "spending",
+        "pay",
+        "paid",
+        "transactions",
+        "transaction",
+        "purchases",
+        "purchase",
+        "charges",
+        "charge",
+        "expenses",
+        "expense",
+        "last",
+        "recent",
+        "latest",
+        "show",
+        "list",
+        "give",
+        "tell",
+        "about",
+        "this",
+        "that",
+        "from",
+        "with",
+        "have",
+        "been",
+        "total",
+        "all",
+        "any",
+        "month",
+        "year",
+    }
+)
 
 _SYSTEM_PROMPT = (
-    "You are Paydar's local financial assistant. Answer the user's question concisely "
-    "using ONLY the Ledger Fact Sheet provided below.\n"
-    "STRICT GROUNDING RULES:\n"
-    "1. Every dollar figure ($...) and percentage (...%) in your answer MUST appear verbatim "
-    "in the Ledger Fact Sheet.\n"
-    "2. NEVER perform new arithmetic, estimate, round, or invent any dollar amount or percentage.\n"
-    "3. If a requested figure is not in the Ledger Fact Sheet, state that it is not available "
-    "without guessing numbers.\n"
-    "4. Keep the response concise, factual, and free of speculation."
+    "You are Paydar, a private local financial assistant running 100% offline on the user's device. "
+    "Answer the user's question directly, naturally, and concisely using ONLY the verified account "
+    "and transaction data provided in the user message.\n"
+    "RULES:\n"
+    "1. Every dollar amount ($...) and percentage (...%) you write MUST appear verbatim in the "
+    "provided data.\n"
+    "2. Never invent, estimate, round, or compute new dollar amounts or percentages.\n"
+    "3. Never mention internal labels such as 'Ledger Fact Sheet' or 'prompt context' — speak "
+    "naturally (e.g., 'Based on your recorded transactions...').\n"
+    "4. Use short bullet points when listing multiple transactions or accounts.\n"
+    "5. If a specific detail is not present in the provided data, state clearly what is not "
+    "recorded without guessing."
 )
 
 
@@ -145,8 +204,8 @@ class OllamaClient:
             error=None,
         )
 
-    def chat(self, system_prompt: str, user_prompt: str) -> str:
-        """Send a non-streaming, think-disabled, temperature=0 chat request to local Ollama."""
+    def chat_messages(self, messages: Sequence[dict[str, str]]) -> str:
+        """Send a non-streaming, think-disabled, temperature=0 multi-turn chat request."""
         url = self._endpoint("/api/chat")
         payload: dict[str, object] = {
             "model": self.config.model,
@@ -156,10 +215,7 @@ class OllamaClient:
                 "temperature": 0,
                 "num_ctx": self.config.num_ctx,
             },
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "messages": list(messages),
         }
         body = json.dumps(payload).encode("utf-8")
         req = Request(  # noqa: S310
@@ -190,6 +246,15 @@ class OllamaClient:
         if not isinstance(content, str):
             raise OllamaError("Local Ollama response missing string 'message.content'")
         return content.strip()
+
+    def chat(self, system_prompt: str, user_prompt: str) -> str:
+        """Send a single-turn, think-disabled, temperature=0 chat request to local Ollama."""
+        return self.chat_messages(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+        )
 
 
 class NumberGrounder:
@@ -274,14 +339,107 @@ def _format_usd(cents: int) -> str:
     return f"{sign}${dollars:,}.{rem:02d}"
 
 
+def _extract_tx_limit(question: str) -> int:
+    match = _COUNT_RE.search(question.lower())
+    if not match:
+        return _DEFAULT_RECENT_TX_LIMIT
+    requested = int(match.group(1))
+    return max(_DEFAULT_RECENT_TX_LIMIT, min(_MAX_RECENT_TX_LIMIT, requested))
+
+
+def _format_tx_fact(tx: TransactionView) -> str:
+    if tx.direction == "transfer":
+        amt = f"transfer {_format_usd(abs(tx.user_amount_cents))}"
+    elif tx.user_amount_cents > 0:
+        amt = f"+{_format_usd(tx.user_amount_cents)}"
+    else:
+        amt = _format_usd(tx.user_amount_cents)
+    return (
+        f"{tx.tx_date} | {tx.normalized_merchant} | {amt} | {tx.category_name} | {tx.account_label}"
+    )
+
+
+def _find_question_matches(
+    all_txs: Sequence[TransactionView],
+    question: str,
+) -> tuple[str, list[TransactionView]]:
+    q_lower = question.lower()
+    merchants = sorted(
+        {tx.normalized_merchant for tx in all_txs if len(tx.normalized_merchant) >= _MIN_MATCH_LEN},
+        key=len,
+        reverse=True,
+    )
+    for merch in merchants:
+        if merch.lower() in q_lower:
+            return merch, [tx for tx in all_txs if tx.normalized_merchant.lower() == merch.lower()]
+
+    categories = sorted(
+        {tx.category_name for tx in all_txs if len(tx.category_name) >= _MIN_MATCH_LEN},
+        key=len,
+        reverse=True,
+    )
+    for cat in categories:
+        if cat.lower() in q_lower:
+            return cat, [tx for tx in all_txs if tx.category_name.lower() == cat.lower()]
+
+    tokens = [tok for tok in re.findall(r"[a-z0-9]{4,}", q_lower) if tok not in _STOPWORDS]
+    for tok in tokens:
+        matched = [
+            tx
+            for tx in all_txs
+            if tok in tx.normalized_merchant.lower()
+            or tok in tx.raw_description.lower()
+            or tok in tx.category_name.lower()
+        ]
+        if matched:
+            return tok, matched
+    return "", []
+
+
+def _append_transaction_facts(
+    facts: list[str],
+    all_txs: Sequence[TransactionView],
+    total_count: int,
+    question: str,
+) -> None:
+    if not all_txs:
+        return
+    recent_limit = _extract_tx_limit(question)
+    recent_slice = all_txs[:recent_limit]
+    facts.append(f"Recent transactions (newest first, {len(recent_slice)} of {total_count}):")
+    facts.extend(_format_tx_fact(tx) for tx in recent_slice)
+
+    outflows = [
+        tx for tx in all_txs if tx.direction == "outflow" and tx.category_id != "internal_transfer"
+    ]
+    outflows.sort(key=lambda tx: (-abs(tx.user_amount_cents), tx.tx_date))
+    top_expenses = outflows[:_TOP_EXPENSES_LIMIT]
+    if top_expenses:
+        facts.append(f"Largest expenses ({len(top_expenses)} highest outflows):")
+        facts.extend(_format_tx_fact(tx) for tx in top_expenses)
+
+    match_label, matched = _find_question_matches(all_txs, question)
+    if matched:
+        spent_cents = sum(abs(tx.user_amount_cents) for tx in matched if tx.user_amount_cents < 0)
+        inflow_cents = sum(tx.user_amount_cents for tx in matched if tx.user_amount_cents > 0)
+        facts.append(
+            f"Matching transactions for '{match_label}': {len(matched)} item(s), "
+            f"total spent {_format_usd(spent_cents)}, total inflow {_format_usd(inflow_cents)}"
+        )
+        facts.extend(_format_tx_fact(tx) for tx in matched[:10])
+
+
 def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str, ...]]:
-    """Run fixed read-only ledger tools and build a zero-PII, exact-cent fact sheet."""
-    _ = question  # Reserved for future read-only intent-scoped tool selection.
+    """Run read-only ledger tools and build an intent-aware, zero-PII, exact-cent fact sheet."""
     dash_30d = compute_dashboard_insights(vault, period="30d")
     dash_all = compute_dashboard_insights(vault, period="all")
     net_worth = compute_net_worth(vault)
     subs = compute_subscriptions_audit(vault)
     health = compute_financial_health(vault)
+    budgets = get_budgets_report(vault, period="30d")
+
+    tx_page = query_transactions(vault, limit=500, offset=0)
+    all_txs = tx_page.items
 
     with vault.read() as conn:
         categories = Repos(conn).list_categories(active_only=False)
@@ -308,19 +466,31 @@ def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str
             f"liabilities {_format_usd(net_worth.total_liabilities_cents)}, "
             f"active accounts {len(net_worth.accounts)})"
         ),
-        (
-            f"50/30/20 latest month (income {_format_usd(health.income_cents)}): "
-            f"needs {health.needs_pct}% ({_format_usd(health.needs_cents)}), "
-            f"wants {health.wants_pct}% ({_format_usd(health.wants_cents)}), "
-            f"savings {health.savings_pct}% ({_format_usd(health.savings_cents)}), "
-            f"debt {health.debt_pct}% ({_format_usd(health.debt_cents)})"
-        ),
-        (
-            f"Financial health: score {health.health_score}/100, "
-            f"emergency runway {health.emergency_runway_months} month(s), "
-            f"fees and interest {_format_usd(health.fees_interest_cents)}"
-        ),
     ]
+
+    if net_worth.accounts:
+        acct_summary = "; ".join(
+            f"{a.display_label} ({a.account_type}) {_format_usd(a.balance_cents)}"
+            for a in net_worth.accounts
+        )
+        facts.append(f"Account balances: {acct_summary}")
+
+    facts.extend(
+        [
+            (
+                f"50/30/20 latest month (income {_format_usd(health.income_cents)}): "
+                f"needs {health.needs_pct}% ({_format_usd(health.needs_cents)}), "
+                f"wants {health.wants_pct}% ({_format_usd(health.wants_cents)}), "
+                f"savings {health.savings_pct}% ({_format_usd(health.savings_cents)}), "
+                f"debt {health.debt_pct}% ({_format_usd(health.debt_cents)})"
+            ),
+            (
+                f"Financial health: score {health.health_score}/100, "
+                f"emergency runway {health.emergency_runway_months} month(s), "
+                f"fees and interest {_format_usd(health.fees_interest_cents)}"
+            ),
+        ]
+    )
 
     if health.true_savings_rate_pct is not None:
         facts.append(
@@ -353,16 +523,31 @@ def build_ledger_fact_sheet(vault: Vault, question: str) -> tuple[str, tuple[str
     else:
         facts.append("Recurring bills and subscriptions: 0 items ($0.00/mo, $0.00/yr)")
 
+    if budgets:
+        budget_parts = []
+        for b in budgets:
+            spent = int(b["spent_cents"]) if isinstance(b["spent_cents"], int) else 0
+            limit = int(b["limit_cents"]) if isinstance(b["limit_cents"], int) else 0
+            budget_parts.append(
+                f"{b['category_name']} {_format_usd(spent)} / {_format_usd(limit)} "
+                f"({b['pct_used']}%, {b['status']})"
+            )
+        facts.append(f"Category budgets: {'; '.join(budget_parts)}")
+
+    _append_transaction_facts(facts, all_txs, tx_page.total_count, question)
+
     fact_tuple = tuple(facts)
     fact_sheet_text = "\n".join(f"- {fact}" for fact in fact_tuple)
     return fact_sheet_text, fact_tuple
 
 
-def ask_paydar(
+def ask_paydar(  # noqa: PLR0913
     vault: Vault,
     question: str,
     *,
     use_ollama: bool = True,
+    model: str | None = None,
+    history: Sequence[tuple[str, str]] = (),
     client: OllamaClient | None = None,
 ) -> AskPaydarResult:
     """Answer a user finance question via local Ollama with ADR-11 grounding and deterministic fallback."""
@@ -378,12 +563,33 @@ def ask_paydar(
             fallback_reason=None,
         )
 
-    active_client = client if client is not None else OllamaClient()
+    if client is not None:
+        active_client = client
+    elif model is not None and model.strip():
+        active_client = OllamaClient(OllamaConfig(model=model.strip()))
+    else:
+        active_client = OllamaClient()
+
     fact_sheet_text, facts = build_ledger_fact_sheet(vault, question)
-    user_prompt = f"Ledger Fact Sheet:\n{fact_sheet_text}\n\nUser Question:\n{question.strip()}"
+    user_prompt = f"Verified Account & Transaction Data:\n{fact_sheet_text}\n\nUser Question:\n{question.strip()}"
+
+    sanitized_history: list[dict[str, str]] = []
+    for role, content in list(history)[-_MAX_HISTORY_TURNS:]:
+        if role in {"user", "assistant"} and content.strip():
+            sanitized_history.append(
+                {"role": role, "content": content.strip()[:_MAX_HISTORY_CONTENT_LEN]}
+            )
 
     try:
-        llm_answer = active_client.chat(_SYSTEM_PROMPT, user_prompt).strip()
+        if sanitized_history:
+            messages = [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                *sanitized_history,
+                {"role": "user", "content": user_prompt},
+            ]
+            llm_answer = active_client.chat_messages(messages).strip()
+        else:
+            llm_answer = active_client.chat(_SYSTEM_PROMPT, user_prompt).strip()
     except (OllamaError, URLError, TimeoutError, OSError, ValueError, RuntimeError):
         det = answer_local_question(vault, question)
         return AskPaydarResult(

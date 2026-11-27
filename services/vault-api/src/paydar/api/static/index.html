@@ -705,33 +705,21 @@
             </div>
           </div>
 
-          <!-- Ask Paydar (100% Offline, Grounded) -->
-          <div class="card panel-card">
-            <div class="panel-header">
-              <h2 class="panel-title">Ask Paydar (100% Offline, Grounded)</h2>
-              <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+          <!-- Ask Paydar Assistant Launcher Banner -->
+          <div class="card panel-card chat-advisor-banner">
+            <div class="chat-advisor-banner-copy">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <h2 class="panel-title" style="margin: 0;">Ask Paydar Assistant</h2>
                 <span id="advisor-ollama-badge" class="pill pill-muted">Offline Deterministic</span>
-                <span class="pill pill-local">Zero Cloud &bull; Exact Ledger</span>
+                <span class="pill pill-local">Zero Cloud &bull; Verified Ledger</span>
               </div>
+              <p class="muted-copy" style="font-size: 13px; margin-top: 4px;">
+                Ask about recent transactions, merchant spend, cash flow, subscriptions, or net worth from any tab.
+              </p>
             </div>
-            <form id="form-advisor-ask" class="stack-sm" novalidate>
-              <div class="field-row" style="grid-template-columns: 1fr auto; align-items: end;">
-                <div class="field">
-                  <label for="advisor-ask-input">Ask a question about your finances</label>
-                  <input id="advisor-ask-input" name="question" type="text" maxlength="400" placeholder="e.g., What is my net worth? How much am I spending on subscriptions?">
-                </div>
-                <button id="btn-advisor-ask" type="submit" class="btn btn-primary">Ask</button>
-              </div>
-              <label class="checkbox-label" style="width: fit-content;">
-                <input id="advisor-use-ollama" type="checkbox" checked>
-                <span>Use local Ollama when available (ADR-11 number-grounded)</span>
-              </label>
-            </form>
-            <div id="advisor-ask-result" class="stack-sm" style="margin-top: 14px;" hidden>
-              <div id="advisor-ask-meta" style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;"></div>
-              <p id="advisor-ask-answer" style="margin: 0; color: var(--text-primary); line-height: 1.5;"></p>
-              <div id="advisor-ask-facts" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
-            </div>
+            <button id="btn-open-chat-advisor" type="button" class="btn btn-primary">
+              Open Assistant <kbd class="kbd-hint">&#8984;K</kbd>
+            </button>
           </div>
 
           <!-- Subscriptions Audit & Category Budgets -->
@@ -838,6 +826,106 @@
         </section>
       </main>
     </div>
+
+    <!-- Floating Ask Paydar Chatbot Launcher (visible when unlocked) -->
+    <button
+      id="chat-fab"
+      type="button"
+      class="chat-fab"
+      aria-label="Open Ask Paydar Assistant"
+      aria-controls="chat-drawer"
+      aria-expanded="false"
+      hidden
+    >
+      <span id="chat-fab-dot" class="chat-status-dot" aria-hidden="true"></span>
+      <svg class="chat-fab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+      </svg>
+      <span class="chat-fab-label">Ask Paydar</span>
+      <kbd class="kbd-hint">&#8984;K</kbd>
+    </button>
+
+    <!-- Enterprise Slide-Over Ask Paydar Chatbot Drawer -->
+    <aside
+      id="chat-drawer"
+      class="chat-drawer"
+      role="dialog"
+      aria-label="Ask Paydar Assistant"
+      aria-modal="false"
+      hidden
+    >
+      <header class="chat-drawer-header">
+        <div class="chat-header-title-row">
+          <div class="chat-brand">
+            <span id="chat-header-dot" class="chat-status-dot" aria-hidden="true"></span>
+            <div>
+              <h2 class="chat-title">Ask Paydar</h2>
+              <p id="chat-status-text" class="chat-subtitle">Offline Deterministic &bull; Zero Cloud</p>
+            </div>
+          </div>
+          <div class="chat-header-actions">
+            <button id="btn-chat-clear" type="button" class="btn btn-ghost btn-sm" title="Clear conversation">
+              Clear
+            </button>
+            <button id="btn-chat-close" type="button" class="chat-icon-btn" aria-label="Close assistant" title="Close (Esc)">
+              &times;
+            </button>
+          </div>
+        </div>
+        <div class="chat-toolbar">
+          <label for="chat-model-select" class="chat-toolbar-label">Engine</label>
+          <select id="chat-model-select" class="chat-model-select" aria-label="Select local AI model">
+            <option value="deterministic">Deterministic (Instant)</option>
+          </select>
+        </div>
+      </header>
+
+      <div id="chat-messages" class="chat-messages" aria-live="polite" aria-atomic="false">
+        <div id="chat-welcome" class="chat-welcome">
+          <div class="chat-welcome-badge">100% Local &bull; Encrypted Vault &bull; Number-Grounded</div>
+          <p class="chat-welcome-copy">
+            Ask anything about your recent transactions, merchant spend, subscriptions, accounts, cash flow, or net worth.
+          </p>
+          <div class="chat-starter-grid">
+            <button type="button" class="chat-chip" data-prompt="What were my last 5 transactions?">
+              Last 5 transactions
+            </button>
+            <button type="button" class="chat-chip" data-prompt="What are my biggest expenses?">
+              Biggest expenses
+            </button>
+            <button type="button" class="chat-chip" data-prompt="How much am I spending on subscriptions?">
+              Subscriptions breakdown
+            </button>
+            <button type="button" class="chat-chip" data-prompt="Give me a cash flow and net worth summary">
+              Cash flow &amp; net worth
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <form id="chat-form" class="chat-composer" novalidate>
+        <div class="chat-input-wrap">
+          <textarea
+            id="chat-input"
+            name="question"
+            rows="1"
+            maxlength="400"
+            placeholder="Ask about your finances&hellip;"
+            aria-label="Ask Paydar a financial question"
+          ></textarea>
+          <button id="btn-chat-send" type="submit" class="chat-send-btn" aria-label="Send message">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="19" x2="12" y2="5"></line>
+              <polyline points="5 12 12 5 19 12"></polyline>
+            </svg>
+          </button>
+        </div>
+        <div class="chat-composer-foot">
+          <span>Loopback-only local AI &bull; Every $ &amp; % verified against ledger</span>
+          <span class="chat-shortcut-hint">Enter to send</span>
+        </div>
+      </form>
+    </aside>
 
     <!-- Toast Container -->
     <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>

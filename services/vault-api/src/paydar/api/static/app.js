@@ -26,6 +26,10 @@
     reapplying: false,
     creatingBackup: false,
     txExporting: false,
+    chatOpen: false,
+    chatBusy: false,
+    chatSelectedModel: "",
+    chatMessages: [],
   };
 
   const els = {
@@ -170,14 +174,20 @@
     debtSnowballInterest: document.getElementById("debt-snowball-interest"),
     debtInterestSaved: document.getElementById("debt-interest-saved"),
     advisorOllamaBadge: document.getElementById("advisor-ollama-badge"),
-    formAdvisorAsk: document.getElementById("form-advisor-ask"),
-    advisorAskInput: document.getElementById("advisor-ask-input"),
-    advisorUseOllama: document.getElementById("advisor-use-ollama"),
-    btnAdvisorAsk: document.getElementById("btn-advisor-ask"),
-    advisorAskResult: document.getElementById("advisor-ask-result"),
-    advisorAskMeta: document.getElementById("advisor-ask-meta"),
-    advisorAskAnswer: document.getElementById("advisor-ask-answer"),
-    advisorAskFacts: document.getElementById("advisor-ask-facts"),
+    btnOpenChatAdvisor: document.getElementById("btn-open-chat-advisor"),
+    chatFab: document.getElementById("chat-fab"),
+    chatFabDot: document.getElementById("chat-fab-dot"),
+    chatDrawer: document.getElementById("chat-drawer"),
+    chatHeaderDot: document.getElementById("chat-header-dot"),
+    chatStatusText: document.getElementById("chat-status-text"),
+    chatModelSelect: document.getElementById("chat-model-select"),
+    btnChatClear: document.getElementById("btn-chat-clear"),
+    btnChatClose: document.getElementById("btn-chat-close"),
+    chatMessages: document.getElementById("chat-messages"),
+    chatWelcome: document.getElementById("chat-welcome"),
+    chatForm: document.getElementById("chat-form"),
+    chatInput: document.getElementById("chat-input"),
+    btnChatSend: document.getElementById("btn-chat-send"),
     advisorSubsMonthly: document.getElementById("advisor-subs-monthly"),
     advisorSubsAnnual: document.getElementById("advisor-subs-annual"),
     advisorSubsHikes: document.getElementById("advisor-subs-hikes"),
@@ -359,6 +369,14 @@
     els.screenInit.hidden = screenName !== "init";
     els.screenUnlock.hidden = screenName !== "unlock";
     els.screenMain.hidden = screenName !== "main";
+
+    const isUnlocked = screenName === "main";
+    if (els.chatFab) {
+      els.chatFab.hidden = !isUnlocked || state.chatOpen;
+    }
+    if (!isUnlocked && state.chatOpen) {
+      closeChatDrawer();
+    }
 
     if (screenName === "init" && !els.initFormPanel.hidden) {
       els.initPassphrase.focus();
@@ -1443,17 +1461,79 @@
   }
 
   function renderAdvisorOllamaStatus() {
-    if (!els.advisorOllamaBadge) return;
     const status = state.advisorOllamaStatus;
-    if (status && status.available && status.model_installed) {
-      els.advisorOllamaBadge.className = "pill pill-emerald";
-      els.advisorOllamaBadge.textContent = `Local Ollama Ready (${status.model})`;
-    } else if (status && status.available) {
-      els.advisorOllamaBadge.className = "pill pill-amber";
-      els.advisorOllamaBadge.textContent = `Offline Deterministic (Pull ${status.model})`;
-    } else {
-      els.advisorOllamaBadge.className = "pill pill-muted";
-      els.advisorOllamaBadge.textContent = "Offline Deterministic";
+    const available = Boolean(status && status.available);
+    const modelInstalled = Boolean(status && status.model_installed);
+    const defaultModel = (status && status.model) || "gemma4:e4b-it-qat";
+    const installedModels =
+      status && Array.isArray(status.installed_models) ? status.installed_models : [];
+
+    if (els.advisorOllamaBadge) {
+      if (available && modelInstalled) {
+        els.advisorOllamaBadge.className = "pill pill-emerald";
+        els.advisorOllamaBadge.textContent = `Local Ollama Ready (${defaultModel})`;
+      } else if (available) {
+        els.advisorOllamaBadge.className = "pill pill-amber";
+        els.advisorOllamaBadge.textContent = `Ollama Connected (${installedModels.length} models)`;
+      } else {
+        els.advisorOllamaBadge.className = "pill pill-muted";
+        els.advisorOllamaBadge.textContent = "Offline Deterministic";
+      }
+    }
+
+    const dotClass =
+      available && (modelInstalled || installedModels.length > 0)
+        ? "chat-status-dot is-ready"
+        : available
+          ? "chat-status-dot is-warn"
+          : "chat-status-dot";
+    if (els.chatFabDot) els.chatFabDot.className = dotClass;
+    if (els.chatHeaderDot) els.chatHeaderDot.className = dotClass;
+
+    if (els.chatStatusText) {
+      if (available && (modelInstalled || installedModels.length > 0)) {
+        els.chatStatusText.textContent = "Local Ollama Ready \u2022 Zero Cloud";
+      } else if (available) {
+        els.chatStatusText.textContent = `Pull ${defaultModel} or use Deterministic`;
+      } else {
+        els.chatStatusText.textContent = "Offline Deterministic \u2022 Zero Cloud";
+      }
+    }
+
+    if (els.chatModelSelect) {
+      const prevSelection = state.chatSelectedModel;
+      clearNode(els.chatModelSelect);
+
+      const chatModels = installedModels.filter((m) => !String(m).toLowerCase().includes("embed"));
+      const orderedModels = [];
+      if (available && modelInstalled && chatModels.includes(defaultModel)) {
+        orderedModels.push(defaultModel);
+      }
+      for (const m of chatModels) {
+        if (!orderedModels.includes(m)) orderedModels.push(m);
+      }
+
+      for (const m of orderedModels) {
+        const opt = document.createElement("option");
+        opt.value = `ollama:${m}`;
+        opt.textContent = `Ollama \u00b7 ${m}`;
+        els.chatModelSelect.appendChild(opt);
+      }
+
+      const detOpt = document.createElement("option");
+      detOpt.value = "deterministic";
+      detOpt.textContent = "Deterministic (Instant, No LLM)";
+      els.chatModelSelect.appendChild(detOpt);
+
+      const allValues = Array.from(els.chatModelSelect.options).map((o) => o.value);
+      if (prevSelection && allValues.includes(prevSelection)) {
+        els.chatModelSelect.value = prevSelection;
+      } else if (orderedModels.length > 0) {
+        els.chatModelSelect.value = `ollama:${orderedModels[0]}`;
+      } else {
+        els.chatModelSelect.value = "deterministic";
+      }
+      state.chatSelectedModel = els.chatModelSelect.value;
     }
   }
 
@@ -1964,55 +2044,243 @@
     }
   }
 
-  async function handleAdvisorAsk(event) {
-    event.preventDefault();
-    const question = (els.advisorAskInput.value || "").trim();
-    if (!question) {
-      showToast("Enter a question to ask Paydar.", "amber");
-      els.advisorAskInput.focus();
-      return;
+  /* --------------------------------------------------------------------------
+   * Enterprise Floating & Slide-Over Ask Paydar Chatbot
+   * ------------------------------------------------------------------------ */
+
+  function openChatDrawer() {
+    if (!els.chatDrawer || els.screenMain.hidden) return;
+    state.chatOpen = true;
+    els.chatDrawer.hidden = false;
+    if (els.chatFab) {
+      els.chatFab.hidden = true;
+      els.chatFab.setAttribute("aria-expanded", "true");
+    }
+    if (els.chatInput) {
+      window.requestAnimationFrame(() => els.chatInput.focus());
+    }
+  }
+
+  function closeChatDrawer() {
+    if (!els.chatDrawer) return;
+    state.chatOpen = false;
+    els.chatDrawer.hidden = true;
+    if (els.chatFab) {
+      els.chatFab.setAttribute("aria-expanded", "false");
+      els.chatFab.hidden = els.screenMain.hidden;
+    }
+  }
+
+  function toggleChatDrawer() {
+    if (state.chatOpen) {
+      closeChatDrawer();
+    } else {
+      openChatDrawer();
+    }
+  }
+
+  function clearChatHistory() {
+    state.chatMessages = [];
+    if (!els.chatMessages) return;
+    const children = Array.from(els.chatMessages.children);
+    for (const child of children) {
+      if (child !== els.chatWelcome) {
+        child.remove();
+      }
+    }
+    if (els.chatWelcome) {
+      els.chatWelcome.hidden = false;
+    }
+  }
+
+  function renderFormattedBubbleText(container, text) {
+    const rawLines = String(text || "").split(/\r?\n/);
+    let currentList = null;
+
+    for (const rawLine of rawLines) {
+      const line = rawLine.trim();
+      if (!line) {
+        currentList = null;
+        continue;
+      }
+      const bulletMatch = line.match(/^(?:[\u2022\-\*]|\d+\.)\s+(.*)$/);
+      if (bulletMatch) {
+        if (!currentList) {
+          currentList = document.createElement("ul");
+          container.appendChild(currentList);
+        }
+        currentList.appendChild(createEl("li", "", bulletMatch[1]));
+      } else {
+        currentList = null;
+        container.appendChild(createEl("p", "", line));
+      }
+    }
+  }
+
+  function appendChatMessage(msg) {
+    if (!els.chatMessages) return;
+    if (els.chatWelcome) {
+      els.chatWelcome.hidden = true;
     }
 
-    const useOllama = els.advisorUseOllama ? Boolean(els.advisorUseOllama.checked) : true;
+    const isUser = msg.role === "user";
+    const wrapper = createEl("div", `chat-msg ${isUser ? "chat-msg-user" : "chat-msg-assistant"}`);
+    const bubble = createEl("div", "chat-bubble");
+    if (isUser) {
+      bubble.textContent = msg.content;
+    } else {
+      renderFormattedBubbleText(bubble, msg.content);
+    }
+    wrapper.appendChild(bubble);
 
-    els.btnAdvisorAsk.disabled = true;
-    els.btnAdvisorAsk.textContent = "Thinking\u2026";
+    if (!isUser) {
+      const footer = createEl("div", "chat-msg-footer");
+      const badges = createEl("div", "chat-msg-badges");
+      const isOllama = msg.engine === "ollama";
+      const engineText = isOllama
+        ? `Ollama \u00b7 ${msg.model || "local"}`
+        : "Deterministic";
+      badges.appendChild(
+        createEl("span", isOllama ? "chat-badge chat-badge-emerald" : "chat-badge", engineText)
+      );
+      if (msg.grounded) {
+        badges.appendChild(createEl("span", "chat-badge chat-badge-emerald", "Verified"));
+      }
+      if (msg.fallback_reason) {
+        const reasonLabel =
+          msg.fallback_reason === "ungrounded_number"
+            ? "Auto-corrected (exact ledger)"
+            : "Local fallback";
+        badges.appendChild(createEl("span", "chat-badge chat-badge-amber", reasonLabel));
+      }
+      footer.appendChild(badges);
+
+      const copyBtn = createEl("button", "chat-copy-btn", "Copy");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(msg.content || "");
+          showToast("Copied response.", "emerald");
+        } catch (_err) {
+          showToast("Unable to copy to clipboard.", "amber");
+        }
+      });
+      footer.appendChild(copyBtn);
+      wrapper.appendChild(footer);
+
+      const facts = Array.isArray(msg.facts_used) ? msg.facts_used : [];
+      if (facts.length > 0) {
+        const details = document.createElement("details");
+        details.className = "chat-sources";
+        const summary = createEl("summary", "", `Verified sources (${facts.length})`);
+        const list = createEl("ul", "chat-sources-list");
+        for (const fact of facts) {
+          list.appendChild(createEl("li", "", String(fact)));
+        }
+        details.appendChild(summary);
+        details.appendChild(list);
+        wrapper.appendChild(details);
+      }
+    }
+
+    els.chatMessages.appendChild(wrapper);
+    els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+  }
+
+  function appendTypingIndicator() {
+    if (!els.chatMessages) return null;
+    const wrapper = createEl("div", "chat-msg chat-msg-assistant");
+    const bubble = createEl("div", "chat-bubble chat-typing");
+    bubble.setAttribute("aria-label", "Paydar is thinking");
+    bubble.appendChild(document.createElement("span"));
+    bubble.appendChild(document.createElement("span"));
+    bubble.appendChild(document.createElement("span"));
+    wrapper.appendChild(bubble);
+    els.chatMessages.appendChild(wrapper);
+    els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+    return wrapper;
+  }
+
+  function autoResizeChatInput() {
+    if (!els.chatInput) return;
+    els.chatInput.style.height = "auto";
+    els.chatInput.style.height = `${Math.min(120, els.chatInput.scrollHeight)}px`;
+  }
+
+  async function sendChatQuestion(rawQuestion) {
+    const question = String(rawQuestion || "").trim();
+    if (!question || state.chatBusy) return;
+
+    const priorHistory = state.chatMessages.slice(-6).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    const selected =
+      (els.chatModelSelect && els.chatModelSelect.value) ||
+      state.chatSelectedModel ||
+      "deterministic";
+    const useOllama = selected.startsWith("ollama:");
+    const selectedModel = useOllama ? selected.slice("ollama:".length) : null;
+
+    const userMsg = { role: "user", content: question };
+    state.chatMessages.push(userMsg);
+    appendChatMessage(userMsg);
+
+    if (els.chatInput) {
+      els.chatInput.value = "";
+      autoResizeChatInput();
+    }
+
+    state.chatBusy = true;
+    if (els.btnChatSend) els.btnChatSend.disabled = true;
+    const typingEl = appendTypingIndicator();
+
     try {
+      const payload = {
+        question,
+        use_ollama: useOllama,
+        history: priorHistory,
+      };
+      if (selectedModel) {
+        payload.model = selectedModel;
+      }
       const res = await apiFetch("/api/advisor/ask", {
         method: "POST",
-        body: { question, use_ollama: useOllama },
+        body: payload,
       });
-      if (els.advisorAskMeta) {
-        clearNode(els.advisorAskMeta);
-        const isOllama = res.engine === "ollama";
-        const engineLabel = isOllama
-          ? `Ollama${res.model ? ` \u00b7 ${res.model}` : ""}`
-          : "Deterministic";
-        els.advisorAskMeta.appendChild(
-          createEl("span", isOllama ? "pill pill-emerald" : "pill pill-muted", engineLabel)
-        );
-        if (res.grounded) {
-          els.advisorAskMeta.appendChild(createEl("span", "pill pill-emerald", "100% Grounded"));
-        }
-        if (res.fallback_reason) {
-          els.advisorAskMeta.appendChild(
-            createEl("span", "pill pill-amber", `Fallback: ${res.fallback_reason}`)
-          );
-        }
-      }
-      els.advisorAskAnswer.textContent = res.answer || "";
-      clearNode(els.advisorAskFacts);
-      const facts = Array.isArray(res.facts_used) ? res.facts_used : [];
-      for (const fact of facts) {
-        els.advisorAskFacts.appendChild(createEl("span", "pill pill-muted mono-subtle", fact));
-      }
-      els.advisorAskResult.hidden = false;
+      if (typingEl) typingEl.remove();
+
+      const assistantMsg = {
+        role: "assistant",
+        content: res.answer || "",
+        engine: res.engine || "deterministic",
+        model: res.model || null,
+        grounded: Boolean(res.grounded),
+        fallback_reason: res.fallback_reason || null,
+        facts_used: Array.isArray(res.facts_used) ? res.facts_used : [],
+      };
+      state.chatMessages.push(assistantMsg);
+      appendChatMessage(assistantMsg);
     } catch (err) {
+      if (typingEl) typingEl.remove();
       showToast(err.message || "Failed to answer question.", "rose");
     } finally {
-      els.btnAdvisorAsk.disabled = false;
-      els.btnAdvisorAsk.textContent = "Ask";
+      state.chatBusy = false;
+      if (els.btnChatSend) els.btnChatSend.disabled = false;
+      if (els.chatInput && state.chatOpen) els.chatInput.focus();
     }
+  }
+
+  async function handleChatSubmit(event) {
+    event.preventDefault();
+    if (!els.chatInput) return;
+    const question = els.chatInput.value.trim();
+    if (!question) {
+      els.chatInput.focus();
+      return;
+    }
+    await sendChatQuestion(question);
   }
 
   async function handleBudgetUpsert(event) {
@@ -2419,10 +2687,8 @@
     if (els.advisorDebtEmpty) els.advisorDebtEmpty.hidden = false;
     if (els.advisorSubsList) clearNode(els.advisorSubsList);
     if (els.advisorBudgetsList) clearNode(els.advisorBudgetsList);
-    if (els.advisorAskMeta) clearNode(els.advisorAskMeta);
-    if (els.advisorAskFacts) clearNode(els.advisorAskFacts);
-    if (els.advisorAskResult) els.advisorAskResult.hidden = true;
-    if (els.advisorAskAnswer) els.advisorAskAnswer.textContent = "";
+    clearChatHistory();
+    closeChatDrawer();
     if (els.advisorOllamaBadge) {
       els.advisorOllamaBadge.className = "pill pill-muted";
       els.advisorOllamaBadge.textContent = "Offline Deterministic";
@@ -2546,9 +2812,56 @@
     els.formAddAccount.addEventListener("submit", handleAddAccount);
     els.formAdvisorPreview.addEventListener("submit", handleAdvisorPreview);
     els.btnAdvisorApprove.addEventListener("click", handleAdvisorApprove);
-    if (els.formAdvisorAsk) {
-      els.formAdvisorAsk.addEventListener("submit", handleAdvisorAsk);
+    if (els.chatFab) {
+      els.chatFab.addEventListener("click", openChatDrawer);
     }
+    if (els.btnOpenChatAdvisor) {
+      els.btnOpenChatAdvisor.addEventListener("click", openChatDrawer);
+    }
+    if (els.btnChatClose) {
+      els.btnChatClose.addEventListener("click", closeChatDrawer);
+    }
+    if (els.btnChatClear) {
+      els.btnChatClear.addEventListener("click", clearChatHistory);
+    }
+    if (els.chatModelSelect) {
+      els.chatModelSelect.addEventListener("change", () => {
+        state.chatSelectedModel = els.chatModelSelect.value;
+      });
+    }
+    if (els.chatForm) {
+      els.chatForm.addEventListener("submit", handleChatSubmit);
+    }
+    if (els.chatInput) {
+      els.chatInput.addEventListener("input", autoResizeChatInput);
+      els.chatInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          handleChatSubmit(event);
+        }
+      });
+    }
+    if (els.chatWelcome) {
+      els.chatWelcome.addEventListener("click", (event) => {
+        const chip = event.target.closest(".chat-chip");
+        if (!chip) return;
+        const prompt = chip.getAttribute("data-prompt");
+        if (prompt) {
+          sendChatQuestion(prompt);
+        }
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        if (!els.screenMain.hidden) {
+          event.preventDefault();
+          toggleChatDrawer();
+        }
+      } else if (event.key === "Escape" && state.chatOpen) {
+        event.preventDefault();
+        closeChatDrawer();
+      }
+    });
     if (els.formTxFilter) {
       els.formTxFilter.addEventListener("submit", handleTxFilterSubmit);
     }
