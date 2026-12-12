@@ -1,0 +1,1701 @@
+{
+  "components": {
+    "schemas": {
+      "AdvisorApproveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "payload_sha256": {
+            "pattern": "^[0-9a-fA-F]{64}$",
+            "title": "Payload Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload_sha256"
+        ],
+        "title": "AdvisorApproveBody",
+        "type": "object"
+      },
+      "AdvisorPreviewBody": {
+        "additionalProperties": false,
+        "properties": {
+          "blocklist_terms": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocklist Terms",
+            "type": "array"
+          },
+          "mode": {
+            "default": "bucket_100_usd",
+            "enum": [
+              "bucket_100_usd",
+              "bucket_25_usd"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "question": {
+            "default": "",
+            "maxLength": 400,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "title": "AdvisorPreviewBody",
+        "type": "object"
+      },
+      "AskBody": {
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatTurnBody"
+            },
+            "maxItems": 12,
+            "title": "History",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "question": {
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "use_ollama": {
+            "default": true,
+            "title": "Use Ollama",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "AskBody",
+        "type": "object"
+      },
+      "BudgetUpsertBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category_id": {
+            "minLength": 1,
+            "title": "Category Id",
+            "type": "string"
+          },
+          "limit_cents": {
+            "exclusiveMinimum": 0.0,
+            "title": "Limit Cents",
+            "type": "integer"
+          },
+          "period_kind": {
+            "default": "month",
+            "enum": [
+              "month",
+              "pay_period"
+            ],
+            "title": "Period Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category_id",
+          "limit_cents"
+        ],
+        "title": "BudgetUpsertBody",
+        "type": "object"
+      },
+      "CategorizeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category_id": {
+            "minLength": 1,
+            "title": "Category Id",
+            "type": "string"
+          },
+          "create_rule": {
+            "default": true,
+            "title": "Create Rule",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category_id"
+        ],
+        "title": "CategorizeBody",
+        "type": "object"
+      },
+      "ChatTurnBody": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ChatTurnBody",
+        "type": "object"
+      },
+      "CreateAccountBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_type": {
+            "enum": [
+              "checking",
+              "savings",
+              "cash",
+              "brokerage_cash",
+              "credit_card",
+              "loan",
+              "mortgage"
+            ],
+            "title": "Account Type",
+            "type": "string"
+          },
+          "display_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Display Label",
+            "type": "string"
+          },
+          "institution_key": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Institution Key",
+            "type": "string"
+          },
+          "last4": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{4}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last4"
+          }
+        },
+        "required": [
+          "display_label",
+          "institution_key",
+          "account_type"
+        ],
+        "title": "CreateAccountBody",
+        "type": "object"
+      },
+      "DebtInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "apr_bps": {
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Apr Bps",
+            "type": "integer"
+          },
+          "balance_cents": {
+            "exclusiveMinimum": 0.0,
+            "title": "Balance Cents",
+            "type": "integer"
+          },
+          "min_payment_cents": {
+            "minimum": 0.0,
+            "title": "Min Payment Cents",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "balance_cents",
+          "apr_bps",
+          "min_payment_cents"
+        ],
+        "title": "DebtInputBody",
+        "type": "object"
+      },
+      "DebtPlanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "debts": {
+            "items": {
+              "$ref": "#/components/schemas/DebtInputBody"
+            },
+            "title": "Debts",
+            "type": "array"
+          },
+          "extra_monthly_cents": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Extra Monthly Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "debts"
+        ],
+        "title": "DebtPlanBody",
+        "type": "object"
+      },
+      "ExportTransactionsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period"
+          },
+          "q": {
+            "default": "",
+            "title": "Q",
+            "type": "string"
+          }
+        },
+        "title": "ExportTransactionsBody",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "InboxScanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_create_accounts": {
+            "default": true,
+            "title": "Auto Create Accounts",
+            "type": "boolean"
+          },
+          "mode": {
+            "default": "retain",
+            "enum": [
+              "absorb",
+              "retain"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "title": "InboxScanBody",
+        "type": "object"
+      },
+      "ManualBalanceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "apr_bps": {
+            "default": 0,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Apr Bps",
+            "type": "integer"
+          },
+          "balance_cents": {
+            "minimum": 0.0,
+            "title": "Balance Cents",
+            "type": "integer"
+          },
+          "item_class": {
+            "enum": [
+              "asset",
+              "liability"
+            ],
+            "title": "Item Class",
+            "type": "string"
+          },
+          "item_type": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Item Type",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "min_payment_cents": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Min Payment Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "item_class",
+          "item_type",
+          "balance_cents"
+        ],
+        "title": "ManualBalanceBody",
+        "type": "object"
+      },
+      "PassphraseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "passphrase": {
+            "minLength": 1,
+            "title": "Passphrase",
+            "type": "string"
+          }
+        },
+        "required": [
+          "passphrase"
+        ],
+        "title": "PassphraseBody",
+        "type": "object"
+      },
+      "PayrollProfileBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cadence": {
+            "default": "biweekly",
+            "enum": [
+              "weekly",
+              "biweekly",
+              "semimonthly",
+              "monthly"
+            ],
+            "title": "Cadence",
+            "type": "string"
+          },
+          "gross_pay_cents": {
+            "exclusiveMinimum": 0.0,
+            "title": "Gross Pay Cents",
+            "type": "integer"
+          },
+          "pre_tax_401k_cents": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pre Tax 401K Cents",
+            "type": "integer"
+          },
+          "pre_tax_hsa_cents": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pre Tax Hsa Cents",
+            "type": "integer"
+          },
+          "pre_tax_other_cents": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pre Tax Other Cents",
+            "type": "integer"
+          },
+          "taxes_withheld_cents": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Taxes Withheld Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "gross_pay_cents"
+        ],
+        "title": "PayrollProfileBody",
+        "type": "object"
+      },
+      "UpdateTransactionBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "create_rule": {
+            "default": false,
+            "title": "Create Rule",
+            "type": "boolean"
+          },
+          "is_reimbursable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Reimbursable"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "title": "UpdateTransactionBody",
+        "type": "object"
+      },
+      "UploadStatementBody": {
+        "additionalProperties": false,
+        "properties": {
+          "content_b64": {
+            "minLength": 1,
+            "title": "Content B64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "content_b64"
+        ],
+        "title": "UploadStatementBody",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Paydar Vault API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/accounts": {
+      "post": {
+        "operationId": "post_accounts_api_v1_accounts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAccountBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Accounts Api V1 Accounts Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Accounts"
+      }
+    },
+    "/api/v1/advisor/approve": {
+      "post": {
+        "operationId": "post_advisor_approve_api_v1_advisor_approve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdvisorApproveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Advisor Approve Api V1 Advisor Approve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Advisor Approve"
+      }
+    },
+    "/api/v1/advisor/ask": {
+      "post": {
+        "operationId": "post_advisor_ask_api_v1_advisor_ask_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Advisor Ask Api V1 Advisor Ask Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Advisor Ask"
+      }
+    },
+    "/api/v1/advisor/debt-plan": {
+      "post": {
+        "operationId": "post_advisor_debt_plan_api_v1_advisor_debt_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DebtPlanBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Advisor Debt Plan Api V1 Advisor Debt Plan Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Advisor Debt Plan"
+      }
+    },
+    "/api/v1/advisor/health": {
+      "get": {
+        "operationId": "get_advisor_health_api_v1_advisor_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Advisor Health Api V1 Advisor Health Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Advisor Health"
+      }
+    },
+    "/api/v1/advisor/manual-balances": {
+      "get": {
+        "operationId": "get_advisor_manual_balances_api_v1_advisor_manual_balances_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Advisor Manual Balances Api V1 Advisor Manual Balances Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Advisor Manual Balances"
+      },
+      "post": {
+        "operationId": "post_advisor_manual_balances_api_v1_advisor_manual_balances_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualBalanceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Advisor Manual Balances Api V1 Advisor Manual Balances Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Advisor Manual Balances"
+      }
+    },
+    "/api/v1/advisor/manual-balances/{item_id}": {
+      "delete": {
+        "operationId": "delete_advisor_manual_balance_api_v1_advisor_manual_balances__item_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Advisor Manual Balance Api V1 Advisor Manual Balances  Item Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Advisor Manual Balance"
+      }
+    },
+    "/api/v1/advisor/net-worth": {
+      "get": {
+        "operationId": "get_advisor_net_worth_api_v1_advisor_net_worth_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Advisor Net Worth Api V1 Advisor Net Worth Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Advisor Net Worth"
+      }
+    },
+    "/api/v1/advisor/ollama-status": {
+      "get": {
+        "operationId": "get_advisor_ollama_status_api_v1_advisor_ollama_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Advisor Ollama Status Api V1 Advisor Ollama Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Advisor Ollama Status"
+      }
+    },
+    "/api/v1/advisor/payroll": {
+      "get": {
+        "operationId": "get_advisor_payroll_api_v1_advisor_payroll_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Advisor Payroll Api V1 Advisor Payroll Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Advisor Payroll"
+      },
+      "post": {
+        "operationId": "post_advisor_payroll_api_v1_advisor_payroll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayrollProfileBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Advisor Payroll Api V1 Advisor Payroll Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Advisor Payroll"
+      }
+    },
+    "/api/v1/advisor/preview": {
+      "post": {
+        "operationId": "post_advisor_preview_api_v1_advisor_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdvisorPreviewBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Advisor Preview Api V1 Advisor Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Advisor Preview"
+      }
+    },
+    "/api/v1/advisor/subscriptions": {
+      "get": {
+        "operationId": "get_advisor_subscriptions_api_v1_advisor_subscriptions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Advisor Subscriptions Api V1 Advisor Subscriptions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Advisor Subscriptions"
+      }
+    },
+    "/api/v1/budgets": {
+      "get": {
+        "operationId": "get_budgets_api_v1_budgets_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Budgets Api V1 Budgets Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Budgets"
+      },
+      "post": {
+        "operationId": "post_budgets_api_v1_budgets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetUpsertBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Budgets Api V1 Budgets Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Budgets"
+      }
+    },
+    "/api/v1/dashboard": {
+      "get": {
+        "operationId": "get_dashboard_api_v1_dashboard_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "default": "30d",
+              "title": "Period",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Dashboard Api V1 Dashboard Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Dashboard"
+      }
+    },
+    "/api/v1/inbox/scan": {
+      "post": {
+        "operationId": "post_inbox_scan_api_v1_inbox_scan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InboxScanBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Inbox Scan Api V1 Inbox Scan Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Inbox Scan"
+      }
+    },
+    "/api/v1/inbox/upload": {
+      "post": {
+        "operationId": "post_inbox_upload_api_v1_inbox_upload_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadStatementBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Inbox Upload Api V1 Inbox Upload Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Inbox Upload"
+      }
+    },
+    "/api/v1/init": {
+      "post": {
+        "operationId": "post_init_api_v1_init_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassphraseBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Init Api V1 Init Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Init"
+      }
+    },
+    "/api/v1/lock": {
+      "post": {
+        "operationId": "post_lock_api_v1_lock_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Lock Api V1 Lock Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Post Lock"
+      }
+    },
+    "/api/v1/ops/backup": {
+      "post": {
+        "operationId": "post_ops_backup_api_v1_ops_backup_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Ops Backup Api V1 Ops Backup Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Post Ops Backup"
+      }
+    },
+    "/api/v1/ops/doctor": {
+      "get": {
+        "operationId": "get_ops_doctor_api_v1_ops_doctor_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Ops Doctor Api V1 Ops Doctor Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Ops Doctor"
+      }
+    },
+    "/api/v1/review": {
+      "get": {
+        "operationId": "get_review_api_v1_review_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Review Api V1 Review Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Review"
+      }
+    },
+    "/api/v1/review/{tx_id}/categorize": {
+      "post": {
+        "operationId": "post_categorize_api_v1_review__tx_id__categorize_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "title": "Tx Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategorizeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Categorize Api V1 Review  Tx Id  Categorize Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Categorize"
+      }
+    },
+    "/api/v1/rules/reapply": {
+      "post": {
+        "operationId": "post_reapply_rules_api_v1_rules_reapply_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Reapply Rules Api V1 Rules Reapply Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Post Reapply Rules"
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "get_status_api_v1_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Status Api V1 Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Status"
+      }
+    },
+    "/api/v1/transactions": {
+      "get": {
+        "operationId": "get_transactions_api_v1_transactions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Period"
+            }
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Direction"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Transactions Api V1 Transactions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Transactions"
+      }
+    },
+    "/api/v1/transactions/export": {
+      "post": {
+        "operationId": "post_transactions_export_api_v1_transactions_export_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportTransactionsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Transactions Export Api V1 Transactions Export Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Transactions Export"
+      }
+    },
+    "/api/v1/transactions/{tx_id}": {
+      "patch": {
+        "operationId": "patch_transaction_api_v1_transactions__tx_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "title": "Tx Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTransactionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Patch Transaction Api V1 Transactions  Tx Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Transaction"
+      }
+    },
+    "/api/v1/unlock": {
+      "post": {
+        "operationId": "post_unlock_api_v1_unlock_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassphraseBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Unlock Api V1 Unlock Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Unlock"
+      }
+    }
+  }
+}

@@ -1,0 +1,98 @@
+"""`/api/v1` is the stable contract (mobile project); `/api/*` stays as a hidden alias for one release."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from paydar.api.http import create_app, export_openapi
+from paydar.crypto.envelope import KdfParams
+from paydar_contracts.folder import PaydarPaths
+
+VAULT_API_ROOT = Path(__file__).resolve().parents[2]
+OPENAPI_FILE = VAULT_API_ROOT / "openapi-v1.json"
+
+
+def _client(tmp_path: Path) -> TestClient:
+    paths = PaydarPaths(tmp_path / "home")
+    paths.ensure_layout()
+    return TestClient(create_app(paths, kdf=KdfParams.TEST), base_url="http://127.0.0.1")
+
+
+def test_v1_and_legacy_alias_serve_same_route(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    v1 = client.get("/api/v1/status")
+    legacy = client.get("/api/status")
+    assert v1.status_code == 200
+    assert v1.json() == legacy.json()
+
+
+def test_openapi_lists_only_v1_paths(tmp_path: Path) -> None:
+    schema = export_openapi(PaydarPaths(tmp_path / "home"))
+    paths = list(schema["paths"])
+    assert paths
+    assert all(p.startswith("/api/v1/") for p in paths)
+
+
+def test_openapi_not_served_over_http(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
+
+
+def test_committed_openapi_contract_matches_code(tmp_path: Path) -> None:
+    schema = export_openapi(PaydarPaths(tmp_path / "home"))
+    committed = json.loads(OPENAPI_FILE.read_text(encoding="utf-8"))
+    assert committed == schema, (
+        "API changed: run `paydar openapi > services/vault-api/openapi-v1.json`"
+    )
+
+
+# --- DNS-rebinding / CSRF / clickjacking guard (Phase F High, 2026-12-12) ---
+
+
+def test_foreign_host_header_rejected(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.get("/api/v1/status", headers={"Host": "evil.com:3000"}).status_code == 403
+    assert client.get("/", headers={"Host": "evil.com"}).status_code == 403
+
+
+def test_loopback_hosts_allowed(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    for host in ("127.0.0.1:3000", "localhost:3000", "[::1]:3000", "localhost"):
+        assert client.get("/api/v1/status", headers={"Host": host}).status_code == 200
+
+
+def test_cross_origin_unsafe_request_rejected(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.post("/api/v1/lock", headers={"Origin": "http://evil.com"}).status_code == 403
+    assert client.post("/api/v1/lock", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+
+
+def test_same_origin_unsafe_request_allowed(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    resp = client.post(
+        "/api/v1/lock",
+        headers={
+            "Host": "127.0.0.1:3000",
+            "Origin": "http://127.0.0.1:3000",
+            "Sec-Fetch-Site": "same-origin",
+        },
+    )
+    assert resp.status_code != 403
+
+
+def test_ui_cannot_be_framed(tmp_path: Path) -> None:
+    resp = _client(tmp_path).get("/api/v1/status")
+    assert resp.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in resp.headers["Content-Security-Policy"]
+
+
+def test_other_local_port_origin_rejected(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    resp = client.post(
+        "/api/v1/lock",
+        headers={"Host": "127.0.0.1:3000", "Origin": "http://localhost:5173"},
+    )
+    assert resp.status_code == 403

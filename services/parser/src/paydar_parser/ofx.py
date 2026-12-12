@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import html
 import re
+import string
+from collections.abc import Iterator
 from datetime import date
 
 from paydar_contracts.parse import (
@@ -22,18 +24,6 @@ _DATE_PREFIX_LEN = 8
 _LAST4_LEN = 4
 _MAX_DESC_LEN = 500
 _AMOUNT_RE = re.compile(r"^(\d*)(?:\.(\d+))?$")
-_STMTRS_RE = re.compile(r"<STMTRS\b[^>]*>(.*?)</STMTRS>", re.IGNORECASE | re.DOTALL)
-_CCSTMTRS_RE = re.compile(r"<CCSTMTRS\b[^>]*>(.*?)</CCSTMTRS>", re.IGNORECASE | re.DOTALL)
-_STMTTRN_RE = re.compile(r"<STMTTRN\b[^>]*>(.*?)</STMTTRN>", re.IGNORECASE | re.DOTALL)
-_LEDGERBAL_RE = re.compile(r"<LEDGERBAL\b[^>]*>(.*?)</LEDGERBAL>", re.IGNORECASE | re.DOTALL)
-_FI_RE = re.compile(r"<FI\b[^>]*>(.*?)</FI>", re.IGNORECASE | re.DOTALL)
-_BANKACCTFROM_RE = re.compile(
-    r"<BANKACCTFROM\b[^>]*>(.*?)</BANKACCTFROM>", re.IGNORECASE | re.DOTALL
-)
-_CCACCTFROM_RE = re.compile(r"<CCACCTFROM\b[^>]*>(.*?)</CCACCTFROM>", re.IGNORECASE | re.DOTALL)
-_BANKTRANLIST_RE = re.compile(
-    r"<BANKTRANLIST\b[^>]*>(.*?)</BANKTRANLIST>", re.IGNORECASE | re.DOTALL
-)
 
 _ACCTTYPE_MAP: dict[str, AccountType] = {
     "CHECKING": "checking",
@@ -98,8 +88,42 @@ def parse_amount_cents(raw: str) -> int:
     return -total if negative else total
 
 
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_TAG_END_CHARS = frozenset("> \t\r\n")
+
+
+def _iter_blocks(text: str, tag: str) -> Iterator[str]:
+    """Yield the inner text of each ``<TAG ...>...</TAG>`` in linear time.
+
+    Replaces lazy DOTALL regexes that were quadratic on unclosed tags (Phase F, 2026-12-12).
+    ASCII-only lowering keeps indexes aligned with ``text``.
+    """
+    lower = text.translate(_ASCII_LOWER)
+    open_tok = f"<{tag.lower()}"
+    close_tok = f"</{tag.lower()}>"
+    pos = 0
+    while True:
+        start = lower.find(open_tok, pos)
+        if start == -1:
+            return
+        after = start + len(open_tok)
+        if after < len(lower) and lower[after] not in _TAG_END_CHARS:
+            pos = after
+            continue
+        gt = lower.find(">", after)
+        end = lower.find(close_tok, gt) if gt != -1 else -1
+        if end == -1:
+            return
+        yield text[gt + 1 : end]
+        pos = end + len(close_tok)
+
+
+def _first_block(text: str, tag: str) -> str | None:
+    return next(_iter_blocks(text, tag), None)
+
+
 def _extract_tag(block: str, tag: str) -> str | None:
-    match = re.search(rf"<{tag}\b[^>]*>([^<]*)", block, re.IGNORECASE)
+    match = re.search(rf"<{tag}\b[^<>]{{0,64}}>([^<]*)", block, re.IGNORECASE)
     if match is None:
         return None
     value = html.unescape(match.group(1)).strip()
@@ -132,8 +156,7 @@ def _decode_ofx(data: bytes) -> str:
 
 
 def _extract_institution_key(text: str) -> str:
-    fi_match = _FI_RE.search(text)
-    scope = fi_match.group(1) if fi_match is not None else text
+    scope = _first_block(text, "FI") or text
     org = _extract_tag(scope, "ORG")
     if org is None:
         return "ofx"
@@ -185,12 +208,10 @@ def _parse_statement_block(
     is_credit_card: bool,
 ) -> ParsedStatement:
     if is_credit_card:
-        acct_match = _CCACCTFROM_RE.search(block)
-        acct_scope = acct_match.group(1) if acct_match is not None else block
+        acct_scope = _first_block(block, "CCACCTFROM") or block
         account_type: AccountType = "credit_card"
     else:
-        acct_match = _BANKACCTFROM_RE.search(block)
-        acct_scope = acct_match.group(1) if acct_match is not None else block
+        acct_scope = _first_block(block, "BANKACCTFROM") or block
         raw_type = (_extract_tag(acct_scope, "ACCTTYPE") or "CHECKING").upper()
         account_type = _ACCTTYPE_MAP.get(raw_type, "checking")
 
@@ -201,12 +222,11 @@ def _parse_statement_block(
         last4=last4,
     )
 
-    tranlist_match = _BANKTRANLIST_RE.search(block)
-    tranlist_scope = tranlist_match.group(1) if tranlist_match is not None else block
+    tranlist_scope = _first_block(block, "BANKTRANLIST") or block
 
     rows = [
-        _parse_row(m.group(1), negate_amount=is_credit_card)
-        for m in _STMTTRN_RE.finditer(tranlist_scope)
+        _parse_row(row, negate_amount=is_credit_card)
+        for row in _iter_blocks(tranlist_scope, "STMTTRN")
     ]
 
     dtstart_raw = _extract_tag(tranlist_scope, "DTSTART")
@@ -229,9 +249,9 @@ def _parse_statement_block(
 
     closing_balance_cents: int | None = None
     balance_source: BalanceSource = "none"
-    ledger_match = _LEDGERBAL_RE.search(block)
-    if ledger_match is not None:
-        balamt_raw = _extract_tag(ledger_match.group(1), "BALAMT")
+    ledger_scope = _first_block(block, "LEDGERBAL")
+    if ledger_scope is not None:
+        balamt_raw = _extract_tag(ledger_scope, "BALAMT")
         if balamt_raw is not None:
             closing_balance_cents = parse_amount_cents(balamt_raw)
             if is_credit_card:
@@ -267,18 +287,18 @@ def parse_ofx(
     institution_key = _extract_institution_key(body)
 
     statements: list[ParsedStatement] = []
-    for match in _STMTRS_RE.finditer(body):
+    for stmt_block in _iter_blocks(body, "STMTRS"):
         statements.append(
             _parse_statement_block(
-                match.group(1),
+                stmt_block,
                 institution_key=institution_key,
                 is_credit_card=False,
             )
         )
-    for match in _CCSTMTRS_RE.finditer(body):
+    for stmt_block in _iter_blocks(body, "CCSTMTRS"):
         statements.append(
             _parse_statement_block(
-                match.group(1),
+                stmt_block,
                 institution_key=institution_key,
                 is_credit_card=True,
             )

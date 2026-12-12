@@ -287,3 +287,17 @@ def test_split_debit_credit_profile_and_amount_parsing() -> None:
 
     registry = load_profiles(PROFILES_DIR)
     assert len(registry.profiles) == 6
+
+
+@pytest.mark.parametrize("tag", ["STMTRS", "CCSTMTRS", "STMTTRN", "NAME"])
+def test_ofx_unclosed_tags_parse_in_linear_time(tag: str) -> None:
+    """Phase F: lazy DOTALL regexes were quadratic on unclosed tags (64 KB took 1.6 s)."""
+    import time  # noqa: PLC0415
+
+    body = b"OFXHEADER:100\n<OFX><STMTRS>" + f"<{tag} ".encode() * 200_000
+    started = time.perf_counter()
+    try:
+        parse_ofx(body, job_id="j", file_sha256="0" * 64)
+    except ValueError:
+        pass
+    assert time.perf_counter() - started < 1.0

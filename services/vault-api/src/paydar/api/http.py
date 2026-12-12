@@ -11,8 +11,8 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from paydar_contracts.folder import PaydarPaths
 from paydar_contracts.parse import AccountType, InboxMode
 from pydantic import BaseModel, ConfigDict, Field
@@ -58,7 +58,34 @@ _ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".csv", ".ofx", ".qfx"})
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _YEAR_MONTH_LEN = 7
 _RECENT_TX_LIMIT = 50
-_CSP_HEADER = "default-src 'self'; style-src 'self' 'unsafe-inline'"
+_CSP_HEADER = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+# DNS-rebinding guard: only loopback names may address the server, whatever the port.
+_LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_CROSS_SITE_FETCH = frozenset({"cross-site", "same-site"})
+
+
+def _hostname(host_header: str) -> str:
+    """Strip the port from a Host/Origin authority (`[::1]:3000` -> `[::1]`)."""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host[: host.find("]") + 1] if "]" in host else host
+    return host.split(":", 1)[0]
+
+
+def _request_is_trusted(request: Request) -> bool:
+    host = request.headers.get("host", "").strip().lower()
+    if _hostname(host) not in _LOOPBACK_HOSTNAMES:
+        return False
+    if request.method in _SAFE_METHODS:
+        return True
+    if request.headers.get("sec-fetch-site", "") in _CROSS_SITE_FETCH:
+        return False
+    origin = request.headers.get("origin")
+    if origin is None or origin == "null":
+        return origin is None
+    # Same-origin only: scheme-less Origin authority must equal Host exactly (port included).
+    return origin.split("://", 1)[-1].strip().lower() == host
 
 
 class _StrictBody(BaseModel):
@@ -250,6 +277,7 @@ def create_app(  # noqa: PLR0915
     """Create the local-only FastAPI application bound to a PaydarPaths root."""
     app = FastAPI(title="Paydar Vault API", docs_url=None, redoc_url=None, openapi_url=None)
     state = _AppState(paths)
+    api = APIRouter()
     resolved_profiles_dir = profiles_dir if profiles_dir is not None else _DEFAULT_PROFILES_DIR
 
     @app.middleware("http")
@@ -257,20 +285,26 @@ def create_app(  # noqa: PLR0915
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        response = await call_next(request)
+        if not _request_is_trusted(request):
+            response: Response = JSONResponse(
+                status_code=403, content={"detail": "Untrusted host or origin"}
+            )
+        else:
+            response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = _CSP_HEADER
         return response
 
-    @app.get("/", response_model=None)
+    @app.get("/", response_model=None, include_in_schema=False)
     def serve_index() -> Response:
         index_path = _STATIC_DIR / "index.html"
         if not index_path.is_file():
             raise HTTPException(status_code=404, detail="UI not installed")
         return FileResponse(index_path)
 
-    @app.get("/static/{filename:path}", response_model=None)
+    @app.get("/static/{filename:path}", response_model=None, include_in_schema=False)
     def serve_static(filename: str) -> Response:
         static_root = _STATIC_DIR.resolve()
         candidate = (static_root / filename).resolve()
@@ -278,7 +312,7 @@ def create_app(  # noqa: PLR0915
             raise HTTPException(status_code=404, detail="Static asset not found")
         return FileResponse(candidate)
 
-    @app.get("/api/status")
+    @api.get("/status")
     def get_status() -> dict[str, Any]:
         initialized = state.is_initialized()
         unlocked = bool(state.vault is not None and state.vault.is_unlocked)
@@ -288,7 +322,7 @@ def create_app(  # noqa: PLR0915
             "inbox_count": _count_inbox_files(paths.inbox),
         }
 
-    @app.post("/api/init")
+    @api.post("/init")
     def post_init(body: PassphraseBody) -> dict[str, Any]:
         if state.is_initialized():
             raise HTTPException(status_code=409, detail="Vault is already initialized")
@@ -296,7 +330,7 @@ def create_app(  # noqa: PLR0915
         state.vault = vault
         return {"initialized": True, "recovery_key": recovery_key}
 
-    @app.post("/api/unlock")
+    @api.post("/unlock")
     def post_unlock(body: PassphraseBody) -> dict[str, Any]:
         if not state.is_initialized():
             raise HTTPException(status_code=400, detail="Vault is not initialized")
@@ -313,13 +347,13 @@ def create_app(  # noqa: PLR0915
             ) from exc
         return {"unlocked": True, "report": report.model_dump()}
 
-    @app.post("/api/lock")
+    @api.post("/lock")
     def post_lock() -> dict[str, Any]:
         if state.vault is not None:
             state.vault.lock()
         return {"unlocked": False}
 
-    @app.get("/api/dashboard")
+    @api.get("/dashboard")
     def get_dashboard(period: str = "30d") -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -452,7 +486,7 @@ def create_app(  # noqa: PLR0915
             ],
         }
 
-    @app.get("/api/review")
+    @api.get("/review")
     def get_review() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -506,7 +540,7 @@ def create_app(  # noqa: PLR0915
             ],
         }
 
-    @app.post("/api/review/{tx_id}/categorize")
+    @api.post("/review/{tx_id}/categorize")
     def post_categorize(tx_id: str, body: CategorizeBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -530,7 +564,7 @@ def create_app(  # noqa: PLR0915
             "retroactive_count": retroactive_count,
         }
 
-    @app.post("/api/rules/reapply")
+    @api.post("/rules/reapply")
     def post_reapply_rules() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -539,7 +573,7 @@ def create_app(  # noqa: PLR0915
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
         return dict(result)
 
-    @app.post("/api/accounts")
+    @api.post("/accounts")
     def post_accounts(body: CreateAccountBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         acct_class = "liability" if body.account_type in _LIABILITY_TYPES else "asset"
@@ -569,7 +603,7 @@ def create_app(  # noqa: PLR0915
             "include_in_sts": acct.include_in_sts,
         }
 
-    @app.post("/api/inbox/scan")
+    @api.post("/inbox/scan")
     def post_inbox_scan(body: InboxScanBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -589,7 +623,7 @@ def create_app(  # noqa: PLR0915
             "outcomes": [o.model_dump() for o in outcomes],
         }
 
-    @app.post("/api/inbox/upload")
+    @api.post("/inbox/upload")
     def post_inbox_upload(body: UploadStatementBody) -> dict[str, Any]:
         state.require_unlocked()
         safe_base = _validate_upload_filename(body.filename)
@@ -608,7 +642,7 @@ def create_app(  # noqa: PLR0915
             "inbox_count": _count_inbox_files(paths.inbox),
         }
 
-    @app.get("/api/advisor/health")
+    @api.get("/advisor/health")
     def get_advisor_health() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -654,7 +688,7 @@ def create_app(  # noqa: PLR0915
             ],
         }
 
-    @app.post("/api/advisor/preview")
+    @api.post("/advisor/preview")
     def post_advisor_preview(body: AdvisorPreviewBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -685,7 +719,7 @@ def create_app(  # noqa: PLR0915
             "payload": payload.model_dump(),
         }
 
-    @app.post("/api/advisor/approve")
+    @api.post("/advisor/approve")
     def post_advisor_approve(body: AdvisorApproveBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -700,7 +734,7 @@ def create_app(  # noqa: PLR0915
 
         return {"approved": True, "payload_sha256": body.payload_sha256}
 
-    @app.get("/api/advisor/net-worth")
+    @api.get("/advisor/net-worth")
     def get_advisor_net_worth() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -716,7 +750,7 @@ def create_app(  # noqa: PLR0915
             "accounts": [dataclasses.asdict(a) for a in report.accounts],
         }
 
-    @app.get("/api/advisor/manual-balances")
+    @api.get("/advisor/manual-balances")
     def get_advisor_manual_balances() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -727,7 +761,7 @@ def create_app(  # noqa: PLR0915
 
         return {"items": [dataclasses.asdict(item) for item in items]}
 
-    @app.post("/api/advisor/manual-balances")
+    @api.post("/advisor/manual-balances")
     def post_advisor_manual_balances(body: ManualBalanceBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -757,7 +791,7 @@ def create_app(  # noqa: PLR0915
 
         return dataclasses.asdict(saved)
 
-    @app.delete("/api/advisor/manual-balances/{item_id}")
+    @api.delete("/advisor/manual-balances/{item_id}")
     def delete_advisor_manual_balance(item_id: str) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -776,7 +810,7 @@ def create_app(  # noqa: PLR0915
 
         return {"deleted": True, "item_id": item_id}
 
-    @app.get("/api/advisor/payroll")
+    @api.get("/advisor/payroll")
     def get_advisor_payroll() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -787,7 +821,7 @@ def create_app(  # noqa: PLR0915
 
         return {"profile": dataclasses.asdict(profile) if profile is not None else None}
 
-    @app.post("/api/advisor/payroll")
+    @api.post("/advisor/payroll")
     def post_advisor_payroll(body: PayrollProfileBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -815,7 +849,7 @@ def create_app(  # noqa: PLR0915
 
         return dataclasses.asdict(saved)
 
-    @app.get("/api/advisor/subscriptions")
+    @api.get("/advisor/subscriptions")
     def get_advisor_subscriptions() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -830,7 +864,7 @@ def create_app(  # noqa: PLR0915
             "items": [dataclasses.asdict(item) for item in audit.items],
         }
 
-    @app.get("/api/budgets")
+    @api.get("/budgets")
     def get_budgets(period: str = "30d") -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -840,7 +874,7 @@ def create_app(  # noqa: PLR0915
 
         return {"period": period, "items": items}
 
-    @app.post("/api/budgets")
+    @api.post("/budgets")
     def post_budgets(body: BudgetUpsertBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -861,7 +895,7 @@ def create_app(  # noqa: PLR0915
             "limit_cents": body.limit_cents,
         }
 
-    @app.post("/api/advisor/debt-plan")
+    @api.post("/advisor/debt-plan")
     def post_advisor_debt_plan(body: DebtPlanBody) -> dict[str, Any]:
         state.require_unlocked()
         debt_inputs = [
@@ -884,7 +918,7 @@ def create_app(  # noqa: PLR0915
             "months_saved_by_avalanche": comparison.months_saved_by_avalanche,
         }
 
-    @app.get("/api/transactions")
+    @api.get("/transactions")
     def get_transactions(  # noqa: PLR0913, PLR0917
         q: str = "",
         account_id: str | None = None,
@@ -915,7 +949,7 @@ def create_app(  # noqa: PLR0915
             "filtered_net_cents": page.filtered_net_cents,
         }
 
-    @app.patch("/api/transactions/{tx_id}")
+    @api.patch("/transactions/{tx_id}")
     def patch_transaction(tx_id: str, body: UpdateTransactionBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -940,7 +974,7 @@ def create_app(  # noqa: PLR0915
             "retroactive_count": retroactive_count,
         }
 
-    @app.post("/api/transactions/export")
+    @api.post("/transactions/export")
     def post_transactions_export(body: ExportTransactionsBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -964,7 +998,7 @@ def create_app(  # noqa: PLR0915
             "row_count": count,
         }
 
-    @app.get("/api/advisor/ollama-status")
+    @api.get("/advisor/ollama-status")
     def get_advisor_ollama_status() -> dict[str, Any]:
         state.require_unlocked()
         status = OllamaClient().check_status()
@@ -976,7 +1010,7 @@ def create_app(  # noqa: PLR0915
             "error": status.error,
         }
 
-    @app.post("/api/advisor/ask")
+    @api.post("/advisor/ask")
     def post_advisor_ask(body: AskBody) -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -1001,7 +1035,7 @@ def create_app(  # noqa: PLR0915
             "offline": True,
         }
 
-    @app.post("/api/ops/backup")
+    @api.post("/ops/backup")
     def post_ops_backup() -> dict[str, Any]:
         vault = state.require_unlocked()
         try:
@@ -1018,7 +1052,7 @@ def create_app(  # noqa: PLR0915
             "manifest": dataclasses.asdict(manifest),
         }
 
-    @app.get("/api/ops/doctor")
+    @api.get("/ops/doctor")
     def get_ops_doctor() -> dict[str, Any]:
         report = run_doctor(paths)
         return {
@@ -1026,4 +1060,12 @@ def create_app(  # noqa: PLR0915
             "checks": [dataclasses.asdict(c) for c in report.checks],
         }
 
+    # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.
+    app.include_router(api, prefix="/api/v1")
+    app.include_router(api, prefix="/api", include_in_schema=False)
     return app
+
+
+def export_openapi(paths: PaydarPaths) -> dict[str, Any]:
+    """Return the `/api/v1` OpenAPI schema (never served over HTTP; exported as the mobile contract)."""
+    return create_app(paths).openapi()

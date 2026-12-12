@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -12,7 +13,7 @@ from pathlib import Path
 import uvicorn
 from paydar_contracts.folder import PaydarPaths
 
-from paydar.api.http import create_app
+from paydar.api.http import create_app, export_openapi
 from paydar.ingest.absorb import scan_and_import_inbox
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.money import format_cents
@@ -113,6 +114,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_doctor = sub.add_parser("doctor", help="Run environment and vault safety diagnostics")
     p_doctor.add_argument("--home", default=None, help="Path to PAYDAR_HOME directory")
+
+    p_openapi = sub.add_parser("openapi", help="Print the /api/v1 OpenAPI contract as JSON")
+    p_openapi.add_argument("--home", default=None, help="Path to PAYDAR_HOME directory")
 
     p_backup = sub.add_parser("backup", help="Create a verified encrypted vault backup")
     p_backup.add_argument("--dest", default=None, help="Destination directory for backup folder")
@@ -244,6 +248,11 @@ def _cmd_doctor(paths: PaydarPaths) -> int:
     return 0 if report.ok else 1
 
 
+def _cmd_openapi(paths: PaydarPaths) -> int:
+    print(json.dumps(export_openapi(paths), indent=2, sort_keys=True))
+    return 0
+
+
 def _cmd_backup(paths: PaydarPaths, args: argparse.Namespace) -> int:
     vault = _open_and_unlock(paths)
     dest_dir = Path(args.dest).expanduser().resolve() if args.dest else None
@@ -301,6 +310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "report": lambda: _cmd_report(paths, show_amounts=bool(args.show_amounts)),
         "serve": lambda: _cmd_serve(paths, args),
         "doctor": lambda: _cmd_doctor(paths),
+        "openapi": lambda: _cmd_openapi(paths),
         "backup": lambda: _cmd_backup(paths, args),
         "restore": lambda: _cmd_restore(paths, args),
         "audit-verify": lambda: _cmd_audit_verify(paths),

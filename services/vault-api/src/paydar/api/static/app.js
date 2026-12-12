@@ -340,7 +340,7 @@
       config.body = JSON.stringify(options.body);
     }
 
-    const res = await fetch(path, config);
+    const res = await fetch(path.replace(/^\/api\//, "/api/v1/"), config);
     let data = null;
     try {
       data = await res.json();

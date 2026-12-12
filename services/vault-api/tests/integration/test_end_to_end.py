@@ -334,7 +334,7 @@ def test_fastapi_http_end_to_end(tmp_path: Path) -> None:  # noqa: PLR0915
     """Exercise the complete FastAPI lifecycle via TestClient."""
     paths = PaydarPaths(tmp_path / "http_home")
     app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # 1. Status before init
     r_status = client.get("/api/status")
@@ -497,7 +497,7 @@ def test_pdf_upload_scan_and_advisor_privacy_gate(tmp_path: Path) -> None:  # no
     """Upload a real PDF statement, scan/reconcile it, check offline advisor, and verify privacy gate + audit chain."""
     paths = PaydarPaths(tmp_path / "pdf_advisor_home")
     app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # Locked vault rejects all 4 new endpoints with 423
     assert client.get("/api/advisor/health").status_code == 423
@@ -658,7 +658,7 @@ def test_advisor_pro_endpoints_and_backup_api(tmp_path: Path) -> None:  # noqa: 
     """Exercise Advisor Pro endpoints (net worth, subscriptions, budgets, debt plan, ask) and Ops API (backup, doctor)."""
     paths = PaydarPaths(tmp_path / "advisor_pro_home")
     app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # /api/ops/doctor works even before init/unlock; unlocked-only endpoints return 423
     r_doc_locked = client.get("/api/ops/doctor")
@@ -824,7 +824,7 @@ def test_manual_balances_payroll_and_net_worth_api(tmp_path: Path) -> None:  # n
     """Exercise manual balances, payroll profile, net worth, and true savings rate APIs to the exact cent."""
     paths = PaydarPaths(tmp_path / "cfp_advisor_home")
     app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # All 5 new endpoints return 423 when vault is locked
     assert client.get("/api/advisor/manual-balances").status_code == 423
@@ -1008,7 +1008,7 @@ def test_transactions_tab_export_and_ask_paydar_api(  # noqa: PLR0915
     """Exercise Transactions search/edit/export, Ollama status, and grounded Ask Paydar HTTP endpoints."""
     paths = PaydarPaths(tmp_path / "tx_tab_home")
     app = create_app(paths, profiles_dir=PROFILES_DIR, kdf=KdfParams.TEST)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # All 4 new endpoints return 423 while vault is locked
     assert client.get("/api/transactions").status_code == 423
