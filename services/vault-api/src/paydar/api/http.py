@@ -33,6 +33,7 @@ from paydar.advisor.transactions import (
     query_transactions,
     update_transaction,
 )
+from paydar.api.routes_people import build_people_router
 from paydar.categorize.rules import apply_correction_and_learn, reapply_categorization
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
@@ -1066,6 +1067,7 @@ def create_app(  # noqa: PLR0915
             "checks": [dataclasses.asdict(c) for c in report.checks],
         }
 
+    api.include_router(build_people_router(state.require_unlocked))
     # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.
     app.include_router(api, prefix="/api/v1")
     app.include_router(api, prefix="/api", include_in_schema=False)

@@ -24,6 +24,7 @@ from paydar.insights.safe_to_spend import (
     compute_dashboard_insights,
     detect_recurring_bills,
 )
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import PayrollProfileRow, Repos, StatementRow, TransactionRow
 from paydar.store.vault import Vault
 
@@ -191,7 +192,10 @@ def compute_net_worth(vault: Vault) -> NetWorthReport:
     """Compute exact integer-cent net worth from active accounts and manual balances."""
     with vault.read() as conn:
         repos = Repos(conn)
-        accounts = repos.list_accounts(active_only=True)
+        excluded = excluded_account_ids(repos)
+        accounts = [
+            a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
+        ]
         statements = repos.list_statements()
         manual_balances = repos.list_manual_balances()
 

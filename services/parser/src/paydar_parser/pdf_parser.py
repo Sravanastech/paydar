@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -22,6 +23,9 @@ from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfplumber.utils.exceptions import PdfminerException
 
 from paydar_parser.ofx import parse_amount_cents
+
+# pdfminer DEBUG logs echo raw page tokens (names, addresses, amounts): never let them through.
+logging.getLogger("pdfminer").setLevel(logging.WARNING)
 
 _MAX_DESC_LEN = 500
 _TWO_DIGIT_YEAR_BASE = 2000
@@ -203,6 +207,20 @@ _NON_CONTINUATION_RE = re.compile(
     r"|customer\s+service\b|www\.|https?://"
     r")",
     re.IGNORECASE,
+)
+# Holder names sit in the mailing block right above the street (or PO box) line.
+_HOLDER_INSTITUTIONS = frozenset({"chase", "capital_one"})
+_MAX_HOLDER_NAMES = 4
+_ADDRESS_LINE_RE = re.compile(
+    r"^\s*(?:\d+[A-Z]?\s+(?:[A-Z0-9.'#-]+\s+)*?"
+    r"(?:ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|BLVD|BOULEVARD|CT|COURT|WAY"
+    r"|PL|PLACE|CIR|CIRCLE|PKWY|PARKWAY|HWY|HIGHWAY|TER|TERRACE|TRL|TRAIL|SQ|LOOP)\b.*"
+    r"|P\.?\s*O\.?\s+BOX\s+\d+.*)$",
+    re.IGNORECASE,
+)
+_HOLDER_NAME_RE = re.compile(r"^[A-Z][A-Z'.-]*(?:,?\s+[A-Z][A-Z'.-]*){1,4}$")
+_HOLDER_STOPWORDS = frozenset(
+    {"BANK", "CHASE", "CAPITAL", "CARD", "STATEMENT", "ACCOUNT", "CREDIT", "JPMORGAN", "BOX"}
 )
 _BALANCE_TABLE_HEADER_RE = re.compile(
     r"^\s*date\s+description\s+(?:category\s+)?amount\s+balance\s*$",
@@ -587,6 +605,31 @@ def _extract_header_lines(all_lines: list[str]) -> list[str]:
     return header_lines
 
 
+def _looks_like_holder_name(line: str) -> bool:
+    if _HOLDER_NAME_RE.match(line) is None:
+        return False
+    words = {w.strip(",.") for w in line.split()}
+    return not words & _HOLDER_STOPWORDS
+
+
+def _extract_holder_names(header_lines: list[str], institution_key: str) -> tuple[str, ...]:
+    """Return holder name(s) printed above the first mailing-address line, top to bottom."""
+    if institution_key not in _HOLDER_INSTITUTIONS:
+        return ()
+    for idx, line in enumerate(header_lines):
+        if _ADDRESS_LINE_RE.match(line) is None:
+            continue
+        names: list[str] = []
+        for prev in reversed(header_lines[max(0, idx - _MAX_HOLDER_NAMES) : idx]):
+            cleaned = " ".join(prev.split())
+            if not _looks_like_holder_name(cleaned):
+                break
+            names.append(cleaned)
+        if names:
+            return tuple(reversed(names))
+    return ()
+
+
 def _split_multi_account_sections(
     pages_lines: list[tuple[int, list[str]]],
 ) -> list[tuple[AccountType, str, list[tuple[int, list[str]]]]]:
@@ -631,6 +674,7 @@ def _build_statement_from_pages(  # noqa: PLR0913
     last4: str | None,
     period_start: date | None,
     period_end: date | None,
+    holder_names: tuple[str, ...] = (),
 ) -> ParsedStatement | None:
     sec_lines = [line for _, lines in pages_lines for line in lines]
     sec_text = "\n".join(sec_lines)
@@ -690,6 +734,7 @@ def _build_statement_from_pages(  # noqa: PLR0913
         closing_balance_cents=closing_balance_cents,
         balance_source=balance_source,
         rows=rows,
+        holder_names_hint=holder_names,
     )
 
 
@@ -708,13 +753,15 @@ def parse_pdf(
         raise PdfNoStatementError(msg)
 
     full_text = "\n".join(all_lines)
-    header_text = "\n".join(_extract_header_lines(all_lines))
+    header_lines = _extract_header_lines(all_lines)
+    header_text = "\n".join(header_lines)
 
     institution_key = _detect_institution(header_text)
     if institution_key == "pdf_generic":
         page1_text = "\n".join(pages_lines[0][1]) if pages_lines else ""
         institution_key = _detect_institution(page1_text)
     period_start, period_end = _extract_period(full_text)
+    holder_names = _extract_holder_names(header_lines, institution_key)
 
     multi_sections = _split_multi_account_sections(pages_lines)
     statements: list[ParsedStatement] = []
@@ -727,6 +774,7 @@ def parse_pdf(
                 last4=sec_last4 or None,
                 period_start=period_start,
                 period_end=period_end,
+                holder_names=holder_names,
             )
             if built is not None:
                 statements.append(built)
@@ -740,6 +788,7 @@ def parse_pdf(
             last4=last4,
             period_start=period_start,
             period_end=period_end,
+            holder_names=holder_names,
         )
         if built is not None:
             statements.append(built)

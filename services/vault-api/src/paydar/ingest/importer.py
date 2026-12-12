@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import shutil
+import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -18,6 +21,8 @@ from paydar_contracts.parse import (
     ImportOutcome,
     InboxMode,
     IngestStatus,
+    Lifecycle,
+    ParsedStatement,
     ParseError,
     ParseErrorCode,
     ParseResult,
@@ -30,6 +35,7 @@ from paydar.ingest.accounts import (
     build_display_label,
     resolve_account,
 )
+from paydar.ingest.holders import link_holders, resolve_holder_names
 from paydar.ledger.dedupe import (
     assign_occurrence_indexes,
     dedupe_key,
@@ -54,6 +60,7 @@ from paydar.logs import log_event
 from paydar.store.repos import (
     AccountRow,
     NewAccount,
+    NewAlert,
     NewIngestionLog,
     NewStatement,
     NewTransaction,
@@ -220,7 +227,209 @@ def _reconcile_transfers_in_db(repos: Repos) -> int:
     return len(result.pairs)
 
 
-def import_parsed(  # noqa: PLR0913, PLR0915
+def _names_json(names: tuple[str, ...]) -> str | None:
+    return json.dumps(list(names)) if names else None
+
+
+@dataclass(frozen=True, slots=True)
+class _StatementImport:
+    statement_id: str
+    recon_status: ReconStatus
+    rows_parsed: int
+    rows_inserted: int
+    rows_duplicate: int
+
+
+def _import_statement(  # noqa: PLR0913
+    vault: Vault,
+    conn: sqlite3.Connection,
+    repos: Repos,
+    stmt: ParsedStatement,
+    acct: AccountRow,
+    *,
+    file_sha256: str,
+    categorizer: CategorizerFn | None,
+    statement_id: str | None = None,
+) -> _StatementImport:
+    """Reconcile one parsed statement, store it, and insert its deduplicated transactions."""
+    opening_cents = _resolve_opening_balance(
+        repos,
+        acct.account_id,
+        stmt.period_start,
+        stmt.opening_balance_cents,
+    )
+    recon_rows = tuple(
+        ReconRow(
+            amount_cents=r.amount_cents,
+            post_date=r.post_date,
+            status=TxStatus(r.status),
+            kind_hint=KindHint(r.kind_hint),
+        )
+        for r in stmt.rows
+    )
+    recon_res = reconcile(
+        StatementFacts(
+            account_class=AccountClass(acct.account_class),
+            account_type=AccountType(acct.account_type),
+            opening_cents=opening_cents,
+            closing_cents=stmt.closing_balance_cents,
+            rows=recon_rows,
+            summary=stmt.summary,
+        )
+    )
+    recon_status: ReconStatus = recon_res.status.value
+
+    created_stmt = repos.create_statement(
+        NewStatement(
+            account_id=acct.account_id,
+            file_sha256=file_sha256,
+            period_start=stmt.period_start.isoformat(),
+            period_end=stmt.period_end.isoformat(),
+            opening_balance_cents=opening_cents,
+            closing_balance_cents=stmt.closing_balance_cents,
+            balance_source=stmt.balance_source,
+            recon_status=recon_status,
+            recon_expected_cents=recon_res.expected_cents,
+            recon_computed_cents=recon_res.computed_cents,
+            recon_delta_cents=recon_res.delta_cents,
+            statement_id=statement_id,
+            holder_names_raw=_names_json(stmt.holder_names_hint),
+        )
+    )
+
+    masked_descs = [mask_card_numbers(r.raw_description) for r in stmt.rows]
+    hash_descs = [normalize_for_hash(d) for d in masked_descs]
+    occ_keys = [
+        (acct.account_id, r.post_date, r.amount_cents, hdesc)
+        for r, hdesc in zip(stmt.rows, hash_descs, strict=True)
+    ]
+    occ_indexes = assign_occurrence_indexes(occ_keys)
+
+    new_txs: list[NewTransaction] = []
+    acct_class = AccountClass(acct.account_class)
+    for row, masked_desc, hdesc, occ_idx in zip(
+        stmt.rows, masked_descs, hash_descs, occ_indexes, strict=True
+    ):
+        eff_tx_date = row.tx_date or row.post_date
+        tx_status = TxStatus(row.status)
+        dkey = dedupe_key(
+            account_id=acct.account_id,
+            fitid=row.fitid,
+            status=tx_status,
+            post_date=row.post_date,
+            tx_date=eff_tx_date,
+            amount_cents=row.amount_cents,
+            norm_desc=hdesc,
+            occurrence_index=occ_idx,
+        )
+        norm_merchant = normalize_merchant(masked_desc)
+        is_transfer = detect_transfer_pattern(masked_desc)
+        direction = classify_direction(
+            account_class=acct_class,
+            amount_cents=row.amount_cents,
+            kind_hint=KindHint(row.kind_hint),
+            is_transfer_candidate=is_transfer,
+        )
+
+        if direction is Direction.TRANSFER:
+            category_id = "internal_transfer"
+            cat_source = "transfer"
+            needs_review = False
+            transfer_status = "unmatched"
+            review_reason: str | None = None
+        elif categorizer is not None:
+            category_id, cat_source, needs_review = categorizer(norm_merchant, masked_desc)
+            transfer_status = "n_a"
+            review_reason = "uncategorized" if needs_review else None
+        else:
+            category_id = "uncategorized"
+            cat_source = "uncategorized"
+            needs_review = True
+            transfer_status = "n_a"
+            review_reason = "uncategorized"
+
+        new_txs.append(
+            NewTransaction(
+                account_id=acct.account_id,
+                statement_id=created_stmt.statement_id,
+                status=row.status,
+                tx_date=eff_tx_date.isoformat(),
+                post_date=row.post_date.isoformat(),
+                raw_description=masked_desc,
+                normalized_merchant=norm_merchant,
+                amount_cents=row.amount_cents,
+                fitid=row.fitid,
+                dedupe_key=dkey,
+                occurrence_index=occ_idx,
+                category_id=category_id,
+                direction=direction.value,
+                transfer_status=transfer_status,
+                categorization_source=cat_source,
+                needs_review=needs_review,
+                review_reason=review_reason,
+            )
+        )
+
+    ins_count, dup_count = repos.insert_transactions(new_txs)
+
+    if recon_status == "mismatch":
+        vault.append_audit(
+            conn,
+            "statement_mismatch",
+            subject_id=created_stmt.statement_id,
+            payload={"delta_cents": recon_res.delta_cents},
+        )
+    vault.append_audit(
+        conn,
+        "statement_imported",
+        subject_id=created_stmt.statement_id,
+        payload={"recon_status": recon_status, "rows_inserted": ins_count},
+    )
+
+    return _StatementImport(
+        statement_id=created_stmt.statement_id,
+        recon_status=recon_status,
+        rows_parsed=len(stmt.rows),
+        rows_inserted=ins_count,
+        rows_duplicate=dup_count,
+    )
+
+
+def _park_statement(  # noqa: PLR0913
+    vault: Vault,
+    conn: sqlite3.Connection,
+    repos: Repos,
+    stmt: ParsedStatement,
+    acct: AccountRow,
+    *,
+    file_sha256: str,
+) -> str:
+    """Hold a statement with an unknown holder; no statement row, no transactions, one alert."""
+    review = repos.create_holder_review(
+        file_sha256=file_sha256,
+        account_id=acct.account_id,
+        holder_names_raw=json.dumps(list(stmt.holder_names_hint)),
+        parsed_statement_json=stmt.model_dump_json(),
+    )
+    # The alert carries only the statement id: holder names are PII and stay in the vault.
+    repos.insert_alert_if_new(
+        NewAlert(
+            kind="holder_unknown",
+            severity="warn",
+            dedupe_key=f"holder_unknown:{review.statement_id}",
+            ref_id=review.statement_id,
+        )
+    )
+    vault.append_audit(
+        conn,
+        "statement_holder_review",
+        subject_id=review.statement_id,
+        payload={"holder_count": len(stmt.holder_names_hint)},
+    )
+    return review.statement_id
+
+
+def import_parsed(  # noqa: PLR0913
     vault: Vault,
     parsed: ParseResult,
     meta: FileMeta,
@@ -242,6 +451,17 @@ def import_parsed(  # noqa: PLR0913, PLR0915
             rows_parsed=total_rows,
             rows_inserted=0,
             rows_duplicate=total_rows,
+            recon_statuses=[],
+        )
+    if existing_log is not None and existing_log.status == "holder_review":
+        # Already parked: wait for the owner instead of parking (or importing) it twice.
+        return ImportOutcome(
+            file_sha256=parsed.file_sha256,
+            status="holder_review",
+            statement_ids=[],
+            rows_parsed=total_rows,
+            rows_inserted=0,
+            rows_duplicate=0,
             recon_statuses=[],
         )
 
@@ -310,155 +530,48 @@ def import_parsed(  # noqa: PLR0913, PLR0915
             media_type = _MEDIA_TYPE_BY_FORMAT.get(parsed.file_format, "application/octet-stream")
             repos.put_statement_file(parsed.file_sha256, media_type, raw_bytes)
 
+        parked_ids: list[str] = []
         for idx, acct in resolved_pairs:
             stmt = parsed.statements[idx]
-            rows_parsed += len(stmt.rows)
-            opening_cents = _resolve_opening_balance(
-                repos,
-                acct.account_id,
-                stmt.period_start,
-                stmt.opening_balance_cents,
-            )
-            recon_rows = tuple(
-                ReconRow(
-                    amount_cents=r.amount_cents,
-                    post_date=r.post_date,
-                    status=TxStatus(r.status),
-                    kind_hint=KindHint(r.kind_hint),
-                )
-                for r in stmt.rows
-            )
-            recon_res = reconcile(
-                StatementFacts(
-                    account_class=AccountClass(acct.account_class),
-                    account_type=AccountType(acct.account_type),
-                    opening_cents=opening_cents,
-                    closing_cents=stmt.closing_balance_cents,
-                    rows=recon_rows,
-                    summary=stmt.summary,
-                )
-            )
-            recon_status: ReconStatus = recon_res.status.value
-            recon_statuses.append(recon_status)
-
-            created_stmt = repos.create_statement(
-                NewStatement(
-                    account_id=acct.account_id,
-                    file_sha256=parsed.file_sha256,
-                    period_start=stmt.period_start.isoformat(),
-                    period_end=stmt.period_end.isoformat(),
-                    opening_balance_cents=opening_cents,
-                    closing_balance_cents=stmt.closing_balance_cents,
-                    balance_source=stmt.balance_source,
-                    recon_status=recon_status,
-                    recon_expected_cents=recon_res.expected_cents,
-                    recon_computed_cents=recon_res.computed_cents,
-                    recon_delta_cents=recon_res.delta_cents,
-                )
-            )
-            statement_ids.append(created_stmt.statement_id)
-
-            masked_descs = [mask_card_numbers(r.raw_description) for r in stmt.rows]
-            hash_descs = [normalize_for_hash(d) for d in masked_descs]
-            occ_keys = [
-                (acct.account_id, r.post_date, r.amount_cents, hdesc)
-                for r, hdesc in zip(stmt.rows, hash_descs, strict=True)
-            ]
-            occ_indexes = assign_occurrence_indexes(occ_keys)
-
-            new_txs: list[NewTransaction] = []
-            acct_class = AccountClass(acct.account_class)
-            for row, masked_desc, hdesc, occ_idx in zip(
-                stmt.rows, masked_descs, hash_descs, occ_indexes, strict=True
-            ):
-                eff_tx_date = row.tx_date or row.post_date
-                tx_status = TxStatus(row.status)
-                dkey = dedupe_key(
-                    account_id=acct.account_id,
-                    fitid=row.fitid,
-                    status=tx_status,
-                    post_date=row.post_date,
-                    tx_date=eff_tx_date,
-                    amount_cents=row.amount_cents,
-                    norm_desc=hdesc,
-                    occurrence_index=occ_idx,
-                )
-                norm_merchant = normalize_merchant(masked_desc)
-                is_transfer = detect_transfer_pattern(masked_desc)
-                direction = classify_direction(
-                    account_class=acct_class,
-                    amount_cents=row.amount_cents,
-                    kind_hint=KindHint(row.kind_hint),
-                    is_transfer_candidate=is_transfer,
-                )
-
-                if direction is Direction.TRANSFER:
-                    category_id = "internal_transfer"
-                    cat_source = "transfer"
-                    needs_review = False
-                    transfer_status = "unmatched"
-                    review_reason: str | None = None
-                elif categorizer is not None:
-                    category_id, cat_source, needs_review = categorizer(norm_merchant, masked_desc)
-                    transfer_status = "n_a"
-                    review_reason = "uncategorized" if needs_review else None
-                else:
-                    category_id = "uncategorized"
-                    cat_source = "uncategorized"
-                    needs_review = True
-                    transfer_status = "n_a"
-                    review_reason = "uncategorized"
-
-                new_txs.append(
-                    NewTransaction(
-                        account_id=acct.account_id,
-                        statement_id=created_stmt.statement_id,
-                        status=row.status,
-                        tx_date=eff_tx_date.isoformat(),
-                        post_date=row.post_date.isoformat(),
-                        raw_description=masked_desc,
-                        normalized_merchant=norm_merchant,
-                        amount_cents=row.amount_cents,
-                        fitid=row.fitid,
-                        dedupe_key=dkey,
-                        occurrence_index=occ_idx,
-                        category_id=category_id,
-                        direction=direction.value,
-                        transfer_status=transfer_status,
-                        categorization_source=cat_source,
-                        needs_review=needs_review,
-                        review_reason=review_reason,
+            if stmt.holder_names_hint:
+                resolution = resolve_holder_names(repos, stmt.holder_names_hint)
+                if resolution.unknown_names:
+                    parked_ids.append(
+                        _park_statement(
+                            vault, conn, repos, stmt, acct, file_sha256=parsed.file_sha256
+                        )
                     )
-                )
-
-            ins_count, dup_count = repos.insert_transactions(new_txs)
-            rows_inserted += ins_count
-            rows_duplicate += dup_count
-
-            if recon_status == "mismatch":
-                vault.append_audit(
-                    conn,
-                    "statement_mismatch",
-                    subject_id=created_stmt.statement_id,
-                    payload={"delta_cents": recon_res.delta_cents},
-                )
-            vault.append_audit(
+                    continue
+                link_holders(repos, acct.account_id, resolution)
+            result = _import_statement(
+                vault,
                 conn,
-                "statement_imported",
-                subject_id=created_stmt.statement_id,
-                payload={"recon_status": recon_status, "rows_inserted": ins_count},
+                repos,
+                stmt,
+                acct,
+                file_sha256=parsed.file_sha256,
+                categorizer=categorizer,
             )
-
+            statement_ids.append(result.statement_id)
+            recon_statuses.append(result.recon_status)
+            rows_parsed += result.rows_parsed
+            rows_inserted += result.rows_inserted
+            rows_duplicate += result.rows_duplicate
         _reconcile_transfers_in_db(repos)
 
+        final_status: IngestStatus = "holder_review" if parked_ids else "imported"
+        if raw_bytes is not None:
+            lifecycle: Lifecycle = "archived"
+        else:
+            lifecycle = "parsed" if parked_ids else "imported"
         repos.upsert_ingestion_log(
             NewIngestionLog(
                 file_sha256=parsed.file_sha256,
                 source_name_hint=meta.source_name_hint,
                 file_format=parsed.file_format,
                 parser_id=parsed.parser_id,
-                status="imported",
-                lifecycle="archived" if raw_bytes is not None else "imported",
+                status=final_status,
+                lifecycle=lifecycle,
                 rows_parsed=rows_parsed,
                 rows_inserted=rows_inserted,
                 rows_duplicate=rows_duplicate,
@@ -474,18 +587,113 @@ def import_parsed(  # noqa: PLR0913, PLR0915
                 "rows_inserted": rows_inserted,
                 "rows_duplicate": rows_duplicate,
                 "statements": len(statement_ids),
+                "statements_parked": len(parked_ids),
             },
         )
 
     return ImportOutcome(
         file_sha256=parsed.file_sha256,
-        status="imported",
+        status=final_status,
         statement_ids=statement_ids,
         rows_parsed=rows_parsed,
         rows_inserted=rows_inserted,
         rows_duplicate=rows_duplicate,
         recon_statuses=recon_statuses,
     )
+
+
+def resume_holder_review_in(
+    vault: Vault,
+    conn: sqlite3.Connection,
+    statement_id: str,
+    *,
+    categorizer: CategorizerFn | None = None,
+) -> ImportOutcome:
+    """Finish importing a parked statement inside an open write transaction.
+
+    Raises LookupError if nothing is parked under ``statement_id`` and ValueError while any
+    holder name still has no alias. Neither message contains a holder name.
+    """
+    repos = Repos(conn)
+    review = repos.get_holder_review(statement_id)
+    if review is None:
+        msg = "no statement is awaiting holder review under this id"
+        raise LookupError(msg)
+    acct = repos.get_account(review.account_id)
+    if acct is None:
+        msg = "parked statement account no longer exists"
+        raise LookupError(msg)
+    stmt = ParsedStatement.model_validate_json(review.parsed_statement_json)
+    resolution = resolve_holder_names(repos, stmt.holder_names_hint)
+    if resolution.unknown_names:
+        msg = f"{len(resolution.unknown_names)} holder name(s) still unresolved"
+        raise ValueError(msg)
+
+    link_holders(repos, acct.account_id, resolution)
+    repos.delete_holder_review(statement_id)
+    result = _import_statement(
+        vault,
+        conn,
+        repos,
+        stmt,
+        acct,
+        file_sha256=review.file_sha256,
+        categorizer=categorizer,
+        statement_id=statement_id,
+    )
+    _reconcile_transfers_in_db(repos)
+
+    now_iso = utc_ts(datetime.now(UTC))
+    conn.execute(
+        "UPDATE alerts SET dismissed_at = ? WHERE dedupe_key = ? AND dismissed_at IS NULL",
+        (now_iso, f"holder_unknown:{statement_id}"),
+    )
+    still_parked = bool(repos.list_holder_reviews(file_sha256=review.file_sha256))
+    status: IngestStatus = "holder_review" if still_parked else "imported"
+    log = repos.get_ingestion_log(review.file_sha256)
+    if log is not None:
+        repos.upsert_ingestion_log(
+            NewIngestionLog(
+                file_sha256=log.file_sha256,
+                source_name_hint=log.source_name_hint,
+                file_format=log.file_format,
+                parser_id=log.parser_id,
+                status=status,
+                lifecycle=log.lifecycle
+                if log.lifecycle == "archived" or still_parked
+                else "imported",
+                rows_parsed=log.rows_parsed + result.rows_parsed,
+                rows_inserted=log.rows_inserted + result.rows_inserted,
+                rows_duplicate=log.rows_duplicate + result.rows_duplicate,
+                processed_at=now_iso,
+            )
+        )
+    vault.append_audit(
+        conn,
+        "statement_holder_resolved",
+        subject_id=statement_id,
+        payload={"holder_count": len(resolution.person_ids), "rows_inserted": result.rows_inserted},
+    )
+    return ImportOutcome(
+        file_sha256=review.file_sha256,
+        status=status,
+        statement_ids=[result.statement_id],
+        rows_parsed=result.rows_parsed,
+        rows_inserted=result.rows_inserted,
+        rows_duplicate=result.rows_duplicate,
+        recon_statuses=[result.recon_status],
+    )
+
+
+def resume_holder_review(
+    vault: Vault,
+    statement_id: str,
+    *,
+    categorizer: CategorizerFn | None = None,
+) -> ImportOutcome:
+    """Resume a parked statement once every holder name maps to a person."""
+    with vault.write() as conn:
+        return resume_holder_review_in(vault, conn, statement_id, categorizer=categorizer)
 
 
 def scan_and_import_inbox(  # noqa: PLR0913

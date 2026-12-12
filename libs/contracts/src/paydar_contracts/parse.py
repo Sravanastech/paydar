@@ -39,6 +39,7 @@ IngestStatus = Literal[
     "pending",
     "imported",
     "awaiting_account",
+    "holder_review",
     "parse_failed",
     "rejected_limits",
     "no_parser",
@@ -103,6 +104,8 @@ class ParsedStatement(_FrozenModel):
     balance_source: BalanceSource = "none"
     summary: dict[str, int] | None = None
     rows: list[ParsedRow]
+    # Holder name(s) as printed on the statement header; PII, vault-only. Empty for OFX/CSV.
+    holder_names_hint: tuple[str, ...] = ()
 
 
 class ParseResult(_FrozenModel):

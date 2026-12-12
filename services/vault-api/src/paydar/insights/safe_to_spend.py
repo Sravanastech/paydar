@@ -17,6 +17,7 @@ from paydar.ledger.models import (
     TxStatus,
 )
 from paydar.ledger.money import user_cents
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import AccountRow, Repos, StatementRow, TransactionRow
 from paydar.store.vault import Vault
 
@@ -536,10 +537,13 @@ def compute_dashboard_insights(
     """Compute Safe-to-Spend, liquid balances, upcoming bills, and period cash flow."""
     with vault.read() as conn:
         repos = Repos(conn)
-        accounts = repos.list_accounts(active_only=True)
+        excluded = excluded_account_ids(repos)
+        accounts = [
+            a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
+        ]
         categories = repos.list_categories(active_only=False)
-        statements = repos.list_statements()
-        transactions = repos.list_transactions()
+        statements = [s for s in repos.list_statements() if s.account_id not in excluded]
+        transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
 
     accounts_by_id = {a.account_id: a for a in accounts}
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}

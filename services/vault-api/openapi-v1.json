@@ -211,6 +211,43 @@
         "title": "CreateAccountBody",
         "type": "object"
       },
+      "CreatePersonBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "include_in_totals": {
+            "default": true,
+            "title": "Include In Totals",
+            "type": "boolean"
+          },
+          "relationship": {
+            "enum": [
+              "self",
+              "spouse",
+              "partner",
+              "child",
+              "parent",
+              "sibling",
+              "dependent",
+              "business",
+              "other"
+            ],
+            "title": "Relationship",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name",
+          "relationship"
+        ],
+        "title": "CreatePersonBody",
+        "type": "object"
+      },
       "DebtInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -336,6 +373,44 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HolderMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "new_person": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreatePersonBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "HolderMapping",
         "type": "object"
       },
       "InboxScanBody": {
@@ -488,6 +563,77 @@
           "gross_pay_cents"
         ],
         "title": "PayrollProfileBody",
+        "type": "object"
+      },
+      "ResolveHolderBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/HolderMapping"
+            },
+            "maxItems": 8,
+            "title": "Mappings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mappings"
+        ],
+        "title": "ResolveHolderBody",
+        "type": "object"
+      },
+      "UpdatePersonBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "include_in_totals": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Include In Totals"
+          },
+          "relationship": {
+            "anyOf": [
+              {
+                "enum": [
+                  "self",
+                  "spouse",
+                  "partner",
+                  "child",
+                  "parent",
+                  "sibling",
+                  "dependent",
+                  "business",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship"
+          }
+        },
+        "title": "UpdatePersonBody",
         "type": "object"
       },
       "UpdateTransactionBody": {
@@ -1165,6 +1311,77 @@
         "summary": "Get Dashboard"
       }
     },
+    "/api/v1/holder-review": {
+      "get": {
+        "operationId": "get_holder_review_api_v1_holder_review_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Holder Review Api V1 Holder Review Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Holder Review"
+      }
+    },
+    "/api/v1/holder-review/{statement_id}/resolve": {
+      "post": {
+        "operationId": "post_resolve_holder_api_v1_holder_review__statement_id__resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "statement_id",
+            "required": true,
+            "schema": {
+              "title": "Statement Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveHolderBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Resolve Holder Api V1 Holder Review  Statement Id  Resolve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Resolve Holder"
+      }
+    },
     "/api/v1/inbox/scan": {
       "post": {
         "operationId": "post_inbox_scan_api_v1_inbox_scan_post",
@@ -1343,6 +1560,115 @@
           }
         },
         "summary": "Get Ops Doctor"
+      }
+    },
+    "/api/v1/people": {
+      "get": {
+        "operationId": "get_people_api_v1_people_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get People Api V1 People Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get People"
+      },
+      "post": {
+        "operationId": "post_people_api_v1_people_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePersonBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post People Api V1 People Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post People"
+      }
+    },
+    "/api/v1/people/{person_id}": {
+      "patch": {
+        "operationId": "patch_person_api_v1_people__person_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "person_id",
+            "required": true,
+            "schema": {
+              "title": "Person Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePersonBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Patch Person Api V1 People  Person Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Person"
       }
     },
     "/api/v1/review": {
