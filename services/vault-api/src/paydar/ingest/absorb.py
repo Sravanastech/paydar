@@ -23,7 +23,7 @@ from paydar_contracts.parse import (
 )
 from paydar_parser.worker import parse_file
 
-from paydar.ingest.importer import import_parsed
+from paydar.ingest.importer import import_parsed, unique_dest_path
 from paydar.logs import log_event
 from paydar.store.repos import NewIngestionLog, Repos
 from paydar.store.vault import Vault
@@ -97,27 +97,13 @@ def _map_parse_error(code: ParseErrorCode) -> tuple[IngestStatus, AttentionReaso
     return "parse_failed", "parse_failed"
 
 
-def _unique_dest_path(target_dir: Path, filename: str) -> Path:
-    dest = target_dir / filename
-    if not dest.exists():
-        return dest
-    stem = dest.stem
-    suffix = dest.suffix
-    counter = 1
-    while True:
-        candidate = target_dir / f"{stem}_dup{counter}{suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
-
-
 def _move_to_needs_attention(
     src: Path,
     paths: PaydarPaths,
     reason: AttentionReason,
 ) -> Path:
     paths.needs_attention.mkdir(parents=True, exist_ok=True)
-    dest = _unique_dest_path(paths.needs_attention, src.name)
+    dest = unique_dest_path(paths.needs_attention, src.name)
     shutil.move(str(src), str(dest))
     readme_path = dest.with_name(f"{dest.name}.README.txt")
     readme_path.write_text(_ATTENTION_README_BODY[reason], encoding="utf-8")

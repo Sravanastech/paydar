@@ -492,3 +492,15 @@ def test_absorb_mode_archives_verifies_deletes_and_routes_needs_attention(tmp_pa
         assert vault.verify_chain() == (True, None)
     finally:
         vault.lock()
+
+
+def test_needs_attention_never_overwrites_same_name(tmp_path: Path) -> None:
+    from paydar.ingest.importer import _move_to_needs_attention  # noqa: PLC0415
+
+    target = tmp_path / "na"
+    for content in (b"first", b"second"):
+        src = tmp_path / "stmt.pdf"
+        src.write_bytes(content)
+        _move_to_needs_attention(src, target, "unsupported_format")
+    pdfs = sorted(p.read_bytes() for p in target.glob("*.pdf"))
+    assert pdfs == [b"first", b"second"]

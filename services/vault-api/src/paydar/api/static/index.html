@@ -46,11 +46,11 @@
           <form id="form-init" class="stack-md" novalidate>
             <div class="field">
               <label for="init-passphrase">Master Passphrase</label>
-              <input id="init-passphrase" name="passphrase" type="password" autocomplete="new-password" placeholder="Enter passphrase" required>
+              <input id="init-passphrase" name="passphrase" type="password" autocomplete="new-password" placeholder="At least 12 characters" minlength="12" required>
             </div>
             <div class="field">
               <label for="init-passphrase-confirm">Confirm Passphrase</label>
-              <input id="init-passphrase-confirm" name="passphrase_confirm" type="password" autocomplete="new-password" placeholder="Re-enter passphrase" required>
+              <input id="init-passphrase-confirm" name="passphrase_confirm" type="password" autocomplete="new-password" placeholder="Re-enter passphrase" minlength="12" required>
             </div>
             <div id="init-error" class="alert alert-rose" role="alert" hidden></div>
             <button id="btn-init-submit" type="submit" class="btn btn-primary btn-full">Create Encrypted Vault</button>

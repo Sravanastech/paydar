@@ -96,3 +96,32 @@ def test_other_local_port_origin_rejected(tmp_path: Path) -> None:
         headers={"Host": "127.0.0.1:3000", "Origin": "http://localhost:5173"},
     )
     assert resp.status_code == 403
+
+
+# --- Phase F Lows (2026-12-12) ---
+
+
+def test_init_rejects_short_passphrase(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    assert client.post("/api/v1/init", json={"passphrase": "short-pass1"}).status_code == 422
+
+
+def test_upload_body_capped_before_decode() -> None:
+    import pytest  # noqa: PLC0415
+    from paydar.api.http import UploadStatementBody  # noqa: PLC0415
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    with pytest.raises(ValidationError):
+        UploadStatementBody(filename="a.ofx", content_b64="A" * 40_000_000)
+
+
+def test_serve_disables_access_log(tmp_path: Path, monkeypatch: object) -> None:
+    import pytest  # noqa: PLC0415
+    import uvicorn  # noqa: PLC0415
+    from paydar.api.cli import main  # noqa: PLC0415
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda *_a, **kw: seen.update(kw))
+    assert main(["serve", "--home", str(tmp_path / "h")]) == 0
+    assert seen.get("access_log") is False

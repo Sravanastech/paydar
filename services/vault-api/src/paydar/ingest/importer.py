@@ -108,13 +108,28 @@ def _write_content_free_readme(dest_dir: Path, filename: str, error_code: ParseE
     readme_path.write_text(body, encoding="utf-8")
 
 
+def unique_dest_path(target_dir: Path, filename: str) -> Path:
+    """Return a non-existing path in target_dir for filename (`name_dupN.ext` on clash)."""
+    dest = target_dir / filename
+    if not dest.exists():
+        return dest
+    stem = dest.stem
+    suffix = dest.suffix
+    counter = 1
+    while True:
+        candidate = target_dir / f"{stem}_dup{counter}{suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
 def _move_to_needs_attention(
     file_path: Path,
     needs_attention_dir: Path,
     error_code: ParseErrorCode,
 ) -> None:
     needs_attention_dir.mkdir(parents=True, exist_ok=True)
-    target = needs_attention_dir / file_path.name
+    target = unique_dest_path(needs_attention_dir, file_path.name)
     shutil.move(str(file_path), str(target))
     _write_content_free_readme(needs_attention_dir, target.name, error_code)
 

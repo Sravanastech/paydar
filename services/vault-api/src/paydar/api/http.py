@@ -96,6 +96,11 @@ class PassphraseBody(_StrictBody):
     passphrase: str = Field(min_length=1)
 
 
+class InitBody(_StrictBody):
+    # Argon2id cannot save a trivial passphrase; enforce a floor at vault creation only.
+    passphrase: str = Field(min_length=12)
+
+
 class CategorizeBody(_StrictBody):
     category_id: str = Field(min_length=1)
     create_rule: bool = True
@@ -115,7 +120,8 @@ class InboxScanBody(_StrictBody):
 
 class UploadStatementBody(_StrictBody):
     filename: str = Field(min_length=1, max_length=255)
-    content_b64: str = Field(min_length=1)
+    # base64 of _MAX_UPLOAD_BYTES plus slack: reject before decoding (memory exhaustion).
+    content_b64: str = Field(min_length=1, max_length=(_MAX_UPLOAD_BYTES * 4) // 3 + 4)
 
 
 class AdvisorPreviewBody(_StrictBody):
@@ -323,7 +329,7 @@ def create_app(  # noqa: PLR0915
         }
 
     @api.post("/init")
-    def post_init(body: PassphraseBody) -> dict[str, Any]:
+    def post_init(body: InitBody) -> dict[str, Any]:
         if state.is_initialized():
             raise HTTPException(status_code=409, detail="Vault is already initialized")
         vault, recovery_key = Vault.init_new(paths, body.passphrase, kdf=kdf)
