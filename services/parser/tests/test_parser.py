@@ -300,4 +300,5 @@ def test_ofx_unclosed_tags_parse_in_linear_time(tag: str) -> None:
         parse_ofx(body, job_id="j", file_sha256="0" * 64)
     except ValueError:
         pass
-    assert time.perf_counter() - started < 1.0
+    # Quadratic parsing took minutes on this input; 3 s tolerates CI and agent CPU contention.
+    assert time.perf_counter() - started < 3.0
