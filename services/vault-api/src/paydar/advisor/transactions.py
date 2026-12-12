@@ -6,6 +6,8 @@ import csv
 import io
 import os
 import secrets
+import sqlite3
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -36,7 +38,9 @@ _CSV_HEADERS: tuple[str, ...] = (
     "amount_usd",
     "reimbursable",
     "note",
+    "tags",
 )
+_TAG_SEPARATOR = "; "
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +62,7 @@ class TransactionView:
     needs_review: bool
     is_reimbursable: bool
     note: str | None
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +78,7 @@ def _to_transaction_view(
     tx: TransactionRow,
     accounts: dict[str, AccountRow],
     categories: dict[str, CategoryRow],
+    tags: tuple[str, ...] = (),
 ) -> TransactionView:
     acct = accounts.get(tx.account_id)
     if acct is not None:
@@ -101,6 +107,28 @@ def _to_transaction_view(
         needs_review=tx.needs_review,
         is_reimbursable=tx.is_reimbursable,
         note=tx.note,
+        tags=tags,
+    )
+
+
+def _tags_by_tx(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
+    """Map tx_id to its (tag_id, name) pairs, ordered by tag name."""
+    rows = conn.execute(
+        """
+        SELECT tt.tx_id, t.tag_id, t.name FROM transaction_tags tt
+        JOIN tags t ON t.tag_id = tt.tag_id ORDER BY t.name ASC
+        """
+    ).fetchall()
+    out: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        out.setdefault(str(row["tx_id"]), []).append((str(row["tag_id"]), str(row["name"])))
+    return out
+
+
+def _matches_tag(tx_id: str, tag: str, tags_by_tx: Mapping[str, list[tuple[str, str]]]) -> bool:
+    needle = tag.lower()
+    return any(
+        tag_id == tag or name.lower() == needle for tag_id, name in tags_by_tx.get(tx_id, ())
     )
 
 
@@ -122,8 +150,13 @@ def query_transactions(  # noqa: PLR0913
     direction: str | None = None,
     limit: int = 200,
     offset: int = 0,
+    tag: str | None = None,
 ) -> TransactionPage:
-    """Search, filter, sort, and paginate vault transactions with exact integer cents."""
+    """Search, filter, sort, and paginate vault transactions with exact integer cents.
+
+    ``tag`` matches a tag_id exactly or a tag name case-insensitively.
+    """
+    tag_norm = tag.strip() if tag is not None else ""
     needle = q.strip().lower()
     period_prefix = period.strip() if period is not None else ""
     direction_norm = direction.strip().lower() if direction is not None else ""
@@ -138,6 +171,7 @@ def query_transactions(  # noqa: PLR0913
             account_id=account_id or None,
             category_id=category_id or None,
         )
+        tags_by_tx = _tags_by_tx(conn)
 
     matched: list[TransactionView] = []
     for tx in raw_txs:
@@ -147,7 +181,10 @@ def query_transactions(  # noqa: PLR0913
             continue
         if needle and not _matches_search(tx, needle):
             continue
-        matched.append(_to_transaction_view(tx, accounts, categories))
+        if tag_norm and not _matches_tag(tx.tx_id, tag_norm, tags_by_tx):
+            continue
+        tag_names = tuple(name for _, name in tags_by_tx.get(tx.tx_id, ()))
+        matched.append(_to_transaction_view(tx, accounts, categories, tag_names))
 
     matched.sort(key=lambda item: (item.tx_date, item.post_date, item.tx_id), reverse=True)
     total_count = len(matched)
@@ -169,8 +206,12 @@ def update_transaction(  # noqa: PLR0913
     note: str | None = None,
     is_reimbursable: bool | None = None,
     create_rule: bool = False,
+    tag_ids: Sequence[str] | None = None,
 ) -> tuple[TransactionView, str | None, int]:
-    """Update a transaction's category, note, and/or reimbursable flag with audit logging."""
+    """Update a transaction's category, note, reimbursable flag and/or tag set, with audit.
+
+    ``tag_ids`` replaces the transaction's tags (an empty sequence removes them all).
+    """
     if note is not None and len(note) > _MAX_NOTE_LENGTH:
         msg = f"Note exceeds maximum length of {_MAX_NOTE_LENGTH} characters"
         raise ValueError(msg)
@@ -207,6 +248,17 @@ def update_transaction(  # noqa: PLR0913
                 (next_note, 1 if next_reimbursable else 0, tx_id),
             )
 
+        if tag_ids is not None:
+            known = {t.tag_id for t in repos.list_tags()}
+            unknown = sorted(set(tag_ids) - known)
+            if unknown:
+                msg = f"Tag not found: {unknown[0]}"
+                raise KeyError(msg)
+            for existing_tag in repos.list_tags_for_transaction(tx_id):
+                repos.untag_transaction(tx_id, existing_tag.tag_id)
+            for tag_id in dict.fromkeys(tag_ids):
+                repos.tag_transaction(tx_id, tag_id)
+
         updated = repos.get_transaction(tx_id)
         if updated is None:  # pragma: no cover - defensive guard
             msg = f"Transaction not found after update: {tx_id}"
@@ -214,7 +266,8 @@ def update_transaction(  # noqa: PLR0913
 
         accounts = {a.account_id: a for a in repos.list_accounts(active_only=False)}
         categories = {c.category_id: c for c in repos.list_categories(active_only=False)}
-        view = _to_transaction_view(updated, accounts, categories)
+        tag_names = tuple(t.name for t in repos.list_tags_for_transaction(tx_id))
+        view = _to_transaction_view(updated, accounts, categories, tag_names)
 
         vault.append_audit(
             conn,
@@ -225,6 +278,7 @@ def update_transaction(  # noqa: PLR0913
                 "category_id": updated.category_id,
                 "is_reimbursable": updated.is_reimbursable,
                 "note_updated": note is not None,
+                "tags_updated": tag_ids is not None,
             },
         )
 
@@ -271,6 +325,7 @@ def export_transactions_csv(  # noqa: PLR0913
     period: str | None = None,
     direction: str | None = None,
     clock: Clock | None = None,
+    tag: str | None = None,
 ) -> tuple[Path, int]:
     """Export filtered transactions to a 0600 formula-safe UTF-8 CSV inside paths.exports."""
     page = query_transactions(
@@ -282,6 +337,7 @@ def export_transactions_csv(  # noqa: PLR0913
         direction=direction,
         limit=_EXPORT_LIMIT,
         offset=0,
+        tag=tag,
     )
 
     clk = clock or SystemClock()
@@ -313,6 +369,7 @@ def export_transactions_csv(  # noqa: PLR0913
                 _format_amount_usd(item.user_amount_cents),
                 "true" if item.is_reimbursable else "false",
                 _neutralize_csv_text(item.note or ""),
+                _neutralize_csv_text(_TAG_SEPARATOR.join(item.tags)),
             ]
         )
 

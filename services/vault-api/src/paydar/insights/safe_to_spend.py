@@ -386,13 +386,25 @@ def compute_budget_progress(
     *,
     budgets: Sequence[tuple[str, int]],
     spend_by_category: Mapping[str, int],
+    carry_by_category: Mapping[str, int] | None = None,
 ) -> tuple[BudgetProgress, ...]:
-    """Compute exact integer-cent budget utilization and status for each category."""
+    """Compute exact integer-cent budget utilization and status for each category.
+
+    ``carry_by_category`` adds a rollover carry (negative for overspend) to each limit, so
+    ``remaining = limit + carry - spent``; without it the behaviour is unchanged.
+    """
+    carries = carry_by_category or {}
     results: list[BudgetProgress] = []
     for category_id, limit_cents in budgets:
         spent_cents = spend_by_category.get(category_id, 0)
-        remaining_cents = limit_cents - spent_cents
-        pct_used = (spent_cents * _BUDGET_EXCEEDED_PCT) // limit_cents if limit_cents > 0 else 0
+        funded_cents = limit_cents + carries.get(category_id, 0)
+        remaining_cents = funded_cents - spent_cents
+        if funded_cents > 0:
+            pct_used = (spent_cents * _BUDGET_EXCEEDED_PCT) // funded_cents
+        elif carries and (spent_cents > 0 or funded_cents < 0):
+            pct_used = _BUDGET_EXCEEDED_PCT
+        else:
+            pct_used = 0
         if pct_used >= _BUDGET_EXCEEDED_PCT:
             status = "exceeded"
         elif pct_used >= _BUDGET_WARN_PCT:

@@ -321,3 +321,46 @@ def test_export_transactions_csv_writes_0600_neutralizes_formulas_and_audits(
     assert len(export_events) == 1
     assert json.loads(export_events[0].payload_json) == {"row_count": 3}
     assert vault.verify_chain() == (True, None)
+
+
+def test_tag_filter_in_transactions_search(tmp_path: Path) -> None:
+    vault, _ = _new_vault(tmp_path)
+    _seed_ledger(vault)
+    with vault.write() as conn:
+        repos = Repos(conn)
+        trip = repos.create_tag("Vacation 2026")
+        work = repos.create_tag("work")
+    update_transaction(vault, "tx_coffee_1", tag_ids=[trip.tag_id, work.tag_id])
+    update_transaction(vault, "tx_groceries", tag_ids=[trip.tag_id])
+
+    by_id = query_transactions(vault, tag=trip.tag_id)
+    assert [t.tx_id for t in by_id.items] == ["tx_coffee_1", "tx_groceries"]
+    by_name = query_transactions(vault, tag="WORK")
+    assert [t.tx_id for t in by_name.items] == ["tx_coffee_1"]
+    assert by_name.items[0].tags == ("Vacation 2026", "work")
+    assert query_transactions(vault, tag="nope").total_count == 0
+
+    # Replacing the tag set drops the old tag; an unknown tag id is rejected.
+    update_transaction(vault, "tx_coffee_1", tag_ids=[work.tag_id])
+    assert [t.tx_id for t in query_transactions(vault, tag=trip.tag_id).items] == ["tx_groceries"]
+    with pytest.raises(KeyError):
+        update_transaction(vault, "tx_coffee_1", tag_ids=["missing"])
+
+
+def test_csv_export_includes_tags_and_notes_formula_safe(tmp_path: Path) -> None:
+    vault, paths = _new_vault(tmp_path)
+    _seed_ledger(vault)
+    with vault.write() as conn:
+        evil = Repos(conn).create_tag("=HYPERLINK(1)")
+        plain = Repos(conn).create_tag("trip")
+    update_transaction(vault, "tx_coffee_2", note="+1 cup", tag_ids=[evil.tag_id, plain.tag_id])
+
+    clock = FakeClock(datetime(2026, 11, 25, 14, 30, 5, tzinfo=UTC))
+    export_path, _ = export_transactions_csv(vault, paths, period="2026-11", clock=clock)
+    with export_path.open("r", encoding="utf-8", newline="") as handle:
+        rows = {r["description"]: r for r in csv.DictReader(handle)}
+
+    row = rows["BLUE BOTTLE COFFEE OAKLAND"]
+    assert row["note"] == "'+1 cup"
+    assert row["tags"] == "'=HYPERLINK(1); trip"
+    assert rows["BLUE BOTTLE ROASTERS SF"]["tags"] == ""

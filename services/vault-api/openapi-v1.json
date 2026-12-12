@@ -87,6 +87,53 @@
         "title": "AskBody",
         "type": "object"
       },
+      "BudgetAssignBody": {
+        "additionalProperties": false,
+        "properties": {
+          "assigned_cents": {
+            "minimum": 0.0,
+            "title": "Assigned Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assigned_cents"
+        ],
+        "title": "BudgetAssignBody",
+        "type": "object"
+      },
+      "BudgetModeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "category",
+              "zero_based"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "BudgetModeBody",
+        "type": "object"
+      },
+      "BudgetRolloverBody": {
+        "additionalProperties": false,
+        "properties": {
+          "rollover": {
+            "title": "Rollover",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rollover"
+        ],
+        "title": "BudgetRolloverBody",
+        "type": "object"
+      },
       "BudgetUpsertBody": {
         "additionalProperties": false,
         "properties": {
@@ -209,6 +256,22 @@
           "account_type"
         ],
         "title": "CreateAccountBody",
+        "type": "object"
+      },
+      "CreateTagBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateTagBody",
         "type": "object"
       },
       "DebtInputBody": {
@@ -488,6 +551,93 @@
           "gross_pay_cents"
         ],
         "title": "PayrollProfileBody",
+        "type": "object"
+      },
+      "SplitBody": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_cents": {
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "category_id": {
+            "minLength": 1,
+            "title": "Category Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "category_id",
+          "amount_cents"
+        ],
+        "title": "SplitBody",
+        "type": "object"
+      },
+      "TransactionNoteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "title": "TransactionNoteBody",
+        "type": "object"
+      },
+      "TransactionSplitsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "splits": {
+            "items": {
+              "$ref": "#/components/schemas/SplitBody"
+            },
+            "maxItems": 50,
+            "title": "Splits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "splits"
+        ],
+        "title": "TransactionSplitsBody",
+        "type": "object"
+      },
+      "TransactionTagsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "tag_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Tag Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tag_ids"
+        ],
+        "title": "TransactionTagsBody",
         "type": "object"
       },
       "UpdateTransactionBody": {
@@ -1123,6 +1273,216 @@
         "summary": "Post Budgets"
       }
     },
+    "/api/v1/budgets/mode": {
+      "get": {
+        "operationId": "get_mode_api_v1_budgets_mode_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Mode Api V1 Budgets Mode Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Mode"
+      },
+      "put": {
+        "operationId": "put_mode_api_v1_budgets_mode_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetModeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Mode Api V1 Budgets Mode Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Mode"
+      }
+    },
+    "/api/v1/budgets/month": {
+      "get": {
+        "operationId": "get_budget_month_api_v1_budgets_month_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "title": "Month",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Budget Month Api V1 Budgets Month Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Budget Month"
+      }
+    },
+    "/api/v1/budgets/month/{month}/{category_id}": {
+      "put": {
+        "operationId": "put_budget_month_api_v1_budgets_month__month___category_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "title": "Month",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "title": "Category Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetAssignBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Budget Month Api V1 Budgets Month  Month   Category Id  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Budget Month"
+      }
+    },
+    "/api/v1/budgets/{category_id}/rollover": {
+      "put": {
+        "operationId": "put_budget_rollover_api_v1_budgets__category_id__rollover_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "category_id",
+            "required": true,
+            "schema": {
+              "title": "Category Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetRolloverBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Budget Rollover Api V1 Budgets  Category Id  Rollover Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Budget Rollover"
+      }
+    },
     "/api/v1/dashboard": {
       "get": {
         "operationId": "get_dashboard_api_v1_dashboard_get",
@@ -1456,6 +1816,125 @@
         "summary": "Get Status"
       }
     },
+    "/api/v1/tags": {
+      "get": {
+        "operationId": "get_tags_api_v1_tags_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Tags Api V1 Tags Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Tags"
+      },
+      "post": {
+        "operationId": "post_tag_api_v1_tags_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTagBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Tag Api V1 Tags Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Tag"
+      }
+    },
+    "/api/v1/tags/{tag_id}/transactions": {
+      "get": {
+        "operationId": "get_tag_transactions_api_v1_tags__tag_id__transactions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tag_id",
+            "required": true,
+            "schema": {
+              "title": "Tag Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Tag Transactions Api V1 Tags  Tag Id  Transactions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Tag Transactions"
+      }
+    },
     "/api/v1/transactions": {
       "get": {
         "operationId": "get_transactions_api_v1_transactions_get",
@@ -1671,6 +2150,198 @@
           }
         },
         "summary": "Patch Transaction"
+      }
+    },
+    "/api/v1/transactions/{tx_id}/note": {
+      "put": {
+        "operationId": "put_transaction_note_api_v1_transactions__tx_id__note_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "title": "Tx Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionNoteBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Transaction Note Api V1 Transactions  Tx Id  Note Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Transaction Note"
+      }
+    },
+    "/api/v1/transactions/{tx_id}/splits": {
+      "get": {
+        "operationId": "get_splits_api_v1_transactions__tx_id__splits_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "title": "Tx Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Splits Api V1 Transactions  Tx Id  Splits Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Splits"
+      },
+      "put": {
+        "operationId": "put_splits_api_v1_transactions__tx_id__splits_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "title": "Tx Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionSplitsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Splits Api V1 Transactions  Tx Id  Splits Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Splits"
+      }
+    },
+    "/api/v1/transactions/{tx_id}/tags": {
+      "put": {
+        "operationId": "put_transaction_tags_api_v1_transactions__tx_id__tags_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tx_id",
+            "required": true,
+            "schema": {
+              "title": "Tx Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransactionTagsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Transaction Tags Api V1 Transactions  Tx Id  Tags Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Transaction Tags"
       }
     },
     "/api/v1/unlock": {
