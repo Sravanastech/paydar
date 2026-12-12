@@ -30,6 +30,14 @@
     chatBusy: false,
     chatSelectedModel: "",
     chatMessages: [],
+    alerts: { items: [], open: false, error: null },
+    forecast: { days: 30, data: null, error: null },
+    holderReview: { items: [], error: null },
+    people: [],
+    budget: { month: "", mode: null, data: null, error: null, loading: false },
+    goals: { items: [], error: null, showArchived: false, editingId: null },
+    tags: [],
+    txExpanded: new Set(),
   };
 
   const els = {
@@ -57,6 +65,54 @@
 
     navTabs: Array.from(document.querySelectorAll(".nav-tab")),
     navReviewBadge: document.getElementById("nav-review-badge"),
+    btnAlerts: document.getElementById("btn-alerts"),
+    alertsCount: document.getElementById("alerts-count"),
+    alertsPanel: document.getElementById("alerts-panel"),
+    alertsList: document.getElementById("alerts-list"),
+    btnAlertsReadAll: document.getElementById("btn-alerts-read-all"),
+    forecastToggle: Array.from(document.querySelectorAll("[data-forecast-days]")),
+    forecastStatus: document.getElementById("forecast-status"),
+    forecastBody: document.getElementById("forecast-body"),
+    forecastSubtitle: document.getElementById("forecast-subtitle"),
+    forecastMin: document.getElementById("forecast-min"),
+    forecastBelow: document.getElementById("forecast-below"),
+    forecastThreshold: document.getElementById("forecast-threshold"),
+    forecastEvents: document.getElementById("forecast-events"),
+    holderReviewSection: document.getElementById("holder-review-section"),
+    holderReviewStatus: document.getElementById("holder-review-status"),
+    holderReviewList: document.getElementById("holder-review-list"),
+    tabBudgets: document.getElementById("tab-budgets"),
+    btnBudgetPrev: document.getElementById("btn-budget-prev"),
+    btnBudgetNext: document.getElementById("btn-budget-next"),
+    budgetMonthLabel: document.getElementById("budget-month-label"),
+    budgetModeToggle: Array.from(document.querySelectorAll("[data-budget-mode]")),
+    budgetRtaCard: document.getElementById("budget-rta-card"),
+    budgetRta: document.getElementById("budget-rta"),
+    budgetRtaSub: document.getElementById("budget-rta-sub"),
+    budgetSummary: document.getElementById("budget-summary"),
+    budgetStatus: document.getElementById("budget-status"),
+    budgetList: document.getElementById("budget-list"),
+    formBudgetAssign: document.getElementById("form-budget-assign"),
+    budgetAddCategory: document.getElementById("budget-add-category"),
+    budgetAddAmount: document.getElementById("budget-add-amount"),
+    btnBudgetAdd: document.getElementById("btn-budget-add"),
+    tabGoals: document.getElementById("tab-goals"),
+    goalsShowArchived: document.getElementById("goals-show-archived"),
+    btnGoalNew: document.getElementById("btn-goal-new"),
+    goalFormCard: document.getElementById("goal-form-card"),
+    goalFormTitle: document.getElementById("goal-form-title"),
+    formGoal: document.getElementById("form-goal"),
+    goalName: document.getElementById("goal-name"),
+    goalKind: document.getElementById("goal-kind"),
+    goalTarget: document.getElementById("goal-target"),
+    goalDate: document.getElementById("goal-date"),
+    goalMonthly: document.getElementById("goal-monthly"),
+    goalAccount: document.getElementById("goal-account"),
+    goalFormError: document.getElementById("goal-form-error"),
+    btnGoalSave: document.getElementById("btn-goal-save"),
+    btnGoalCancel: document.getElementById("btn-goal-cancel"),
+    goalsStatus: document.getElementById("goals-status"),
+    goalsList: document.getElementById("goals-list"),
     navInboxBadge: document.getElementById("nav-inbox-badge"),
     btnQuickScan: document.getElementById("btn-quick-scan"),
     btnPrivacyToggle: document.getElementById("btn-privacy-toggle"),
@@ -407,6 +463,8 @@
     if (els.tabTransactions) els.tabTransactions.hidden = tabName !== "transactions";
     els.tabAccounts.hidden = tabName !== "accounts";
     els.tabAdvisor.hidden = tabName !== "advisor";
+    els.tabBudgets.hidden = tabName !== "budgets";
+    els.tabGoals.hidden = tabName !== "goals";
 
     for (const btn of els.navTabs) {
       const active = btn.dataset.tab === tabName;
@@ -424,6 +482,11 @@
       loadTransactions();
     } else if (tabName === "advisor") {
       renderAdvisor();
+    } else if (tabName === "budgets") {
+      if (!state.budget.month) state.budget.month = currentMonthKey();
+      loadBudgets();
+    } else if (tabName === "goals") {
+      loadGoals();
     }
   }
 
@@ -495,6 +558,7 @@
     renderTransactions();
     renderAccountsAndStatements();
     renderAdvisor();
+    await loadWave18Extras();
   }
 
   async function loadDashboardForPeriod(period) {
@@ -837,6 +901,7 @@
       els.reviewEmpty.hidden = false;
       els.reviewSubtitle.textContent = "All transactions are categorized.";
       state.selectedReviewIndex = 0;
+      renderHolderReview();
       return;
     }
 
@@ -957,6 +1022,7 @@
       card.appendChild(right);
       els.reviewList.appendChild(card);
     });
+    renderHolderReview();
   }
 
   function selectReviewCard(index) {
@@ -1115,17 +1181,12 @@
       if (tx.raw_description && tx.normalized_merchant && tx.raw_description !== tx.normalized_merchant) {
         merchantTd.appendChild(createEl("div", "tx-raw", tx.raw_description));
       }
-      const noteInput = document.createElement("input");
-      noteInput.type = "text";
-      noteInput.maxLength = 500;
-      noteInput.placeholder = "Add note\u2026";
-      noteInput.value = tx.note || "";
-      noteInput.setAttribute("aria-label", `Note for ${primaryName}`);
-      noteInput.style.marginTop = "6px";
-      noteInput.style.width = "100%";
-      noteInput.style.fontSize = "12px";
-      noteInput.style.padding = "4px 8px";
-      merchantTd.appendChild(noteInput);
+      if (tx.note) {
+        merchantTd.appendChild(createEl("div", "tx-note", tx.note));
+      }
+      if (Array.isArray(tx.tags) && tx.tags.length > 0) {
+        merchantTd.appendChild(buildTagChips(tx.tags));
+      }
       tr.appendChild(merchantTd);
 
       // Inline Category select
@@ -1176,7 +1237,6 @@
             method: "PATCH",
             body: {
               category_id: nextCat,
-              note: noteInput.value,
               is_reimbursable: reimbCheck.checked,
               create_rule: false,
             },
@@ -1189,10 +1249,44 @@
           saveBtn.textContent = "Save";
         }
       });
-      actionTd.appendChild(saveBtn);
+      const detailId = `tx-detail-${tx.tx_id}`;
+      const detailsBtn = createEl("button", "btn btn-ghost btn-sm", "Details");
+      detailsBtn.type = "button";
+      detailsBtn.setAttribute("aria-expanded", "false");
+      detailsBtn.setAttribute("aria-label", `Tags, note and split for ${primaryName}`);
+      let detailRow = null;
+      const openDetails = () => {
+        detailRow = buildTxDetailRow(tx, () => {
+          state.txExpanded.add(tx.tx_id);
+          loadTransactions();
+        });
+        detailRow.id = detailId;
+        tr.after(detailRow);
+        detailsBtn.setAttribute("aria-expanded", "true");
+        detailsBtn.setAttribute("aria-controls", detailId);
+        detailsBtn.textContent = "Hide";
+        state.txExpanded.add(tx.tx_id);
+      };
+      detailsBtn.addEventListener("click", () => {
+        if (detailRow) {
+          detailRow.remove();
+          detailRow = null;
+          detailsBtn.setAttribute("aria-expanded", "false");
+          detailsBtn.removeAttribute("aria-controls");
+          detailsBtn.textContent = "Details";
+          state.txExpanded.delete(tx.tx_id);
+        } else {
+          openDetails();
+        }
+      });
+      const actionGroup = createEl("div", "tx-actions");
+      actionGroup.appendChild(detailsBtn);
+      actionGroup.appendChild(saveBtn);
+      actionTd.appendChild(actionGroup);
       tr.appendChild(actionTd);
 
       els.txTableBody.appendChild(tr);
+      if (state.txExpanded.has(tx.tx_id)) openDetails();
     }
   }
 
@@ -2055,6 +2149,7 @@
   function openChatDrawer() {
     if (!els.chatDrawer || els.screenMain.hidden) return;
     state.chatOpen = true;
+    syncTopbarOffset();
     els.chatDrawer.hidden = false;
     if (els.chatFab) {
       els.chatFab.hidden = true;
@@ -2757,6 +2852,7 @@
     if (els.advisorBudgetsList) clearNode(els.advisorBudgetsList);
     clearChatHistory();
     closeChatDrawer();
+    resetWave18State();
     if (els.advisorOllamaBadge) {
       els.advisorOllamaBadge.className = "pill pill-muted";
       els.advisorOllamaBadge.textContent = "Offline Deterministic";
@@ -2845,8 +2941,12 @@
       return;
     }
 
-    // Review Queue shortcuts
-    if (state.activeTab === "review" && !isEditableTarget(event.target)) {
+    // Review Queue shortcuts (never hijack holder-review cards or focused buttons)
+    const inHolderCards =
+      event.target && event.target.closest && event.target.closest("#holder-review-section");
+    const onButton = event.target && event.target.tagName === "BUTTON";
+    if (key === "Enter" && onButton) return;
+    if (state.activeTab === "review" && !inHolderCards && !isEditableTarget(event.target)) {
       const cards = Array.from(els.reviewList.querySelectorAll(".review-card"));
       if (cards.length === 0) return;
 
@@ -2868,6 +2968,1529 @@
         if (saveBtn && !saveBtn.disabled) saveBtn.click();
       }
     }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Wave 1.8: Shared helpers (money input, months, view states)
+   * ------------------------------------------------------------------------ */
+
+  const PERSON_RELATIONSHIPS = [
+    "self",
+    "spouse",
+    "partner",
+    "child",
+    "parent",
+    "sibling",
+    "dependent",
+    "business",
+    "other",
+  ];
+  const GOAL_KIND_LABELS = {
+    savings: "Savings",
+    sinking_fund: "Sinking Fund",
+    debt_payoff: "Debt Payoff",
+  };
+  const NEW_PERSON_VALUE = "__new__";
+  let uidCounter = 0;
+
+  function nextUid(prefix) {
+    uidCounter += 1;
+    return `${prefix}-${uidCounter}`;
+  }
+
+  // Parse "$1,234.5" style dollar text into integer cents; null when invalid.
+  function parseDollarsToCents(raw) {
+    const cleaned = String(raw === undefined || raw === null ? "" : raw).replace(/[$,\s]/g, "");
+    if (!/^\d+(\.\d{0,2})?$/.test(cleaned)) return null;
+    const parts = cleaned.split(".");
+    const whole = Number(parts[0]);
+    const frac = Number(((parts[1] || "") + "00").slice(0, 2));
+    if (!Number.isSafeInteger(whole)) return null;
+    return whole * 100 + frac;
+  }
+
+  function centsToInputValue(cents) {
+    const n = Math.abs(Math.trunc(Number(cents) || 0));
+    return `${Math.floor(n / 100)}.${String(n % 100).padStart(2, "0")}`;
+  }
+
+  function currentMonthKey() {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  }
+
+  function shiftMonthKey(key, delta) {
+    const match = /^(\d{4})-(\d{2})$/.exec(String(key || ""));
+    if (!match) return currentMonthKey();
+    const total = Number(match[1]) * 12 + (Number(match[2]) - 1) + delta;
+    const year = Math.floor(total / 12);
+    const month = (total % 12) + 1;
+    return `${year}-${String(month).padStart(2, "0")}`;
+  }
+
+  function formatMonthLong(key) {
+    const match = /^(\d{4})-(\d{2})$/.exec(String(key || ""));
+    if (!match) return String(key || "—");
+    const d = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+    return d.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  }
+
+  function formatShortDate(iso, withYear) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+    if (!match) return String(iso || "—");
+    const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const opts = { month: "short", day: "numeric" };
+    if (withYear) opts.year = "numeric";
+    return d.toLocaleDateString("en-US", opts);
+  }
+
+  function makeButton(label, className, onClick, ariaLabel) {
+    const btn = createEl("button", className, label);
+    btn.type = "button";
+    if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
+    if (onClick) btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  function makeMoneyInput(valueCents, ariaLabel) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.inputMode = "decimal";
+    input.autocomplete = "off";
+    input.className = "money-input";
+    input.placeholder = "0.00";
+    if (valueCents !== undefined && valueCents !== null) {
+      input.value = centsToInputValue(valueCents);
+    }
+    if (ariaLabel) input.setAttribute("aria-label", ariaLabel);
+    return input;
+  }
+
+  // Render a loading / empty / error state into a dedicated status container.
+  function renderViewStatus(container, kind, message, onRetry) {
+    if (!container) return;
+    clearNode(container);
+    container.removeAttribute("role");
+    if (!kind) {
+      container.hidden = true;
+      container.className = "view-status";
+      return;
+    }
+    container.hidden = false;
+    container.className = `view-status view-status-${kind}`;
+    if (kind === "loading") {
+      container.setAttribute("role", "status");
+      container.appendChild(createEl("span", "spinner", ""));
+      container.appendChild(createEl("span", "", message || "Loading…"));
+    } else if (kind === "error") {
+      container.setAttribute("role", "alert");
+      container.appendChild(createEl("span", "", message || "Something went wrong."));
+      if (onRetry) {
+        container.appendChild(makeButton("Retry", "btn btn-ghost btn-sm", onRetry));
+      }
+    } else {
+      container.appendChild(createEl("span", "", message || "Nothing here yet."));
+    }
+  }
+
+  function getAllCategories() {
+    return (state.review && Array.isArray(state.review.categories) && state.review.categories) || [];
+  }
+
+  function getKnownAccounts() {
+    return (state.dashboard && Array.isArray(state.dashboard.accounts) && state.dashboard.accounts) || [];
+  }
+
+  function severityPillClass(severity) {
+    const s = String(severity || "").toLowerCase();
+    if (s === "critical" || s === "high" || s === "error" || s === "danger") return "pill pill-rose";
+    if (s === "warn" || s === "warning" || s === "medium") return "pill pill-amber";
+    return "pill pill-muted";
+  }
+
+  /* --------------------------------------------------------------------------
+   * Alerts Bell
+   * ------------------------------------------------------------------------ */
+
+  async function loadAlerts() {
+    try {
+      const data = await apiFetch("/api/alerts");
+      state.alerts.items = data && Array.isArray(data.items) ? data.items : [];
+      state.alerts.error = null;
+    } catch (err) {
+      state.alerts.error = err.message || "Could not load alerts.";
+    }
+    renderAlerts();
+  }
+
+  function renderAlerts() {
+    const items = state.alerts.items;
+    const count = items.length;
+    els.alertsCount.hidden = count === 0;
+    els.alertsCount.textContent = count > 99 ? "99+" : String(count);
+    els.btnAlerts.setAttribute(
+      "aria-label",
+      count === 0 ? "Alerts, none unread" : `Alerts, ${count} unread`
+    );
+    els.btnAlertsReadAll.hidden = count < 2;
+
+    clearNode(els.alertsList);
+    if (state.alerts.error) {
+      const box = createEl("div", "view-status view-status-error");
+      box.setAttribute("role", "alert");
+      box.appendChild(createEl("span", "", state.alerts.error));
+      box.appendChild(makeButton("Retry", "btn btn-ghost btn-sm", loadAlerts));
+      els.alertsList.appendChild(box);
+      return;
+    }
+    if (count === 0) {
+      els.alertsList.appendChild(createEl("p", "alerts-empty", "You're all caught up."));
+      return;
+    }
+    for (const alert of items) {
+      const row = createEl("div", "alert-item");
+      const head = createEl("div", "alert-item-head");
+      head.appendChild(
+        createEl("span", severityPillClass(alert.severity), formatAccountType(alert.kind))
+      );
+      head.appendChild(createEl("span", "mono-subtle", formatShortDate(alert.created_at, true)));
+      row.appendChild(head);
+      row.appendChild(createEl("p", "alert-item-msg", alert.message || "Alert"));
+      const actions = createEl("div", "alert-item-actions");
+      actions.appendChild(
+        makeButton("Mark read", "btn btn-ghost btn-sm", () => resolveAlert(alert.alert_id, "read"))
+      );
+      actions.appendChild(
+        makeButton("Dismiss", "btn btn-outline-danger btn-sm", () =>
+          resolveAlert(alert.alert_id, "dismiss")
+        )
+      );
+      row.appendChild(actions);
+      els.alertsList.appendChild(row);
+    }
+  }
+
+  async function resolveAlert(alertId, action) {
+    try {
+      await apiFetch(`/api/alerts/${encodeURIComponent(alertId)}/${action}`, { method: "POST" });
+    } catch (err) {
+      if (err.status !== 404) {
+        showToast(err.message || "Could not update alert.", "rose");
+        return;
+      }
+    }
+    state.alerts.items = state.alerts.items.filter((a) => a.alert_id !== alertId);
+    renderAlerts();
+    const first = els.alertsList.querySelector("button");
+    (first || els.btnAlerts).focus();
+  }
+
+  async function markAllAlertsRead() {
+    const ids = state.alerts.items.map((a) => a.alert_id);
+    await Promise.all(
+      ids.map((id) =>
+        apiFetch(`/api/alerts/${encodeURIComponent(id)}/read`, { method: "POST" }).catch(() => null)
+      )
+    );
+    await loadAlerts();
+    els.btnAlerts.focus();
+  }
+
+  function setAlertsOpen(open) {
+    state.alerts.open = Boolean(open);
+    els.alertsPanel.hidden = !state.alerts.open;
+    els.btnAlerts.setAttribute("aria-expanded", String(state.alerts.open));
+    if (state.alerts.open) {
+      loadAlerts().then(() => {
+        const first = els.alertsPanel.querySelector("button:not([hidden])");
+        if (first && state.alerts.open) first.focus();
+      });
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Cash Forecast Strip
+   * ------------------------------------------------------------------------ */
+
+  async function loadForecast() {
+    renderViewStatus(els.forecastStatus, "loading", "Projecting balances…");
+    els.forecastBody.hidden = true;
+    try {
+      state.forecast.data = await apiFetch(`/api/forecast?days=${state.forecast.days}`);
+      state.forecast.error = null;
+    } catch (err) {
+      state.forecast.data = null;
+      state.forecast.error = err.message || "Could not load the forecast.";
+    }
+    renderForecast();
+  }
+
+  function renderForecast() {
+    for (const btn of els.forecastToggle) {
+      const active = Number(btn.dataset.forecastDays) === state.forecast.days;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    if (state.forecast.error) {
+      els.forecastBody.hidden = true;
+      renderViewStatus(els.forecastStatus, "error", state.forecast.error, loadForecast);
+      return;
+    }
+    const data = state.forecast.data;
+    if (!data) {
+      els.forecastBody.hidden = true;
+      renderViewStatus(els.forecastStatus, "empty", "No forecast yet. Import statements to project your balance.");
+      return;
+    }
+    renderViewStatus(els.forecastStatus, null);
+    els.forecastBody.hidden = false;
+
+    const minCents = Number(data.min_balance_cents);
+    els.forecastMin.textContent = formatCents(minCents);
+    els.forecastMin.classList.toggle("text-rose", minCents < 0);
+    els.forecastSubtitle.textContent = `Next ${data.days} days from ${formatShortDate(data.as_of, true)} · starting at ${formatCents(data.start_balance_cents)}`;
+    els.forecastSubtitle.classList.add("money");
+
+    if (data.first_below_threshold) {
+      els.forecastBelow.textContent = formatShortDate(data.first_below_threshold, true);
+      els.forecastBelow.className = "forecast-figure text-rose";
+    } else {
+      els.forecastBelow.textContent = `None in ${data.days} days`;
+      els.forecastBelow.className = "forecast-figure text-emerald";
+    }
+    els.forecastThreshold.textContent = `Threshold ${formatCents(data.low_balance_threshold_cents)}`;
+
+    clearNode(els.forecastEvents);
+    const asOf = String(data.as_of || "");
+    const events = (Array.isArray(data.events) ? data.events : [])
+      .filter((e) => String(e.date) >= asOf)
+      .slice()
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .slice(0, 5);
+    if (events.length === 0) {
+      els.forecastEvents.appendChild(
+        createEl("li", "forecast-event-empty", "No recurring bills or paydays detected yet.")
+      );
+      return;
+    }
+    for (const ev of events) {
+      const li = createEl("li", "forecast-event");
+      li.appendChild(createEl("span", "mono-subtle forecast-event-date", formatShortDate(ev.date)));
+      const label = createEl("span", "forecast-event-label", ev.label || formatAccountType(ev.kind));
+      li.appendChild(label);
+      const amt = Number(ev.amount_cents);
+      li.appendChild(
+        createEl(
+          "span",
+          amt > 0 ? "money text-emerald forecast-event-amt" : "money forecast-event-amt",
+          formatCents(amt, { showPlus: amt > 0 })
+        )
+      );
+      els.forecastEvents.appendChild(li);
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Holder Review ("Who is this?")
+   * ------------------------------------------------------------------------ */
+
+  async function loadHolderReview() {
+    if (state.holderReview.items.length === 0) {
+      renderViewStatus(els.holderReviewStatus, "loading", "Checking statements awaiting review…");
+    }
+    try {
+      const [review, people] = await Promise.all([
+        apiFetch("/api/holder-review"),
+        apiFetch("/api/people").catch(() => ({ people: [] })),
+      ]);
+      state.holderReview.items = review && Array.isArray(review.items) ? review.items : [];
+      state.people = people && Array.isArray(people.people) ? people.people : [];
+      state.holderReview.error = null;
+    } catch (err) {
+      state.holderReview.items = [];
+      state.holderReview.error = err.message || "Could not load statements awaiting review.";
+    }
+    renderHolderReview();
+  }
+
+  function renderHolderReview() {
+    const items = state.holderReview.items;
+    const hasError = Boolean(state.holderReview.error);
+    els.holderReviewSection.hidden = items.length === 0 && !hasError;
+    clearNode(els.holderReviewList);
+    if (hasError) {
+      renderViewStatus(els.holderReviewStatus, "error", state.holderReview.error, loadHolderReview);
+    } else {
+      renderViewStatus(els.holderReviewStatus, null);
+    }
+    // Inbox Zero only when nothing at all awaits the user.
+    const txItems = state.review && Array.isArray(state.review.items) ? state.review.items : [];
+    if (items.length > 0) {
+      els.reviewEmpty.hidden = true;
+    } else if (txItems.length === 0 && !hasError) {
+      els.reviewEmpty.hidden = false;
+    }
+    updateReviewBadge();
+    for (const item of items) {
+      els.holderReviewList.appendChild(buildHolderCard(item));
+    }
+  }
+
+  function updateReviewBadge() {
+    const txCount = state.review && Array.isArray(state.review.items) ? state.review.items.length : 0;
+    const total = txCount + state.holderReview.items.length;
+    els.navReviewBadge.hidden = total === 0;
+    els.navReviewBadge.textContent = String(total);
+  }
+
+  function buildRelationshipSelect(id) {
+    const select = document.createElement("select");
+    select.id = id;
+    for (const rel of PERSON_RELATIONSHIPS) {
+      const opt = document.createElement("option");
+      opt.value = rel;
+      opt.textContent = formatAccountType(rel);
+      select.appendChild(opt);
+    }
+    select.value = "other";
+    return select;
+  }
+
+  function titleCaseName(name) {
+    return String(name || "")
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function buildHolderCard(item) {
+    const card = createEl("article", "card holder-card");
+    const headingId = nextUid("holder-title");
+    card.setAttribute("aria-labelledby", headingId);
+
+    const head = createEl("div", "review-meta-row");
+    head.appendChild(createEl("span", "pill pill-amber", "Needs holder"));
+    if (item.institution_key) head.appendChild(createEl("span", "pill", formatAccountType(item.institution_key)));
+    if (item.last4) head.appendChild(createEl("span", "mono-subtle", `••${item.last4}`));
+    head.appendChild(
+      createEl("span", "mono-subtle", `${item.period_start || "?"} → ${item.period_end || "?"}`)
+    );
+    card.appendChild(head);
+    const title = createEl("h3", "review-merchant", item.account_label || formatAccountType(item.account_type) || "Statement");
+    title.id = headingId;
+    card.appendChild(title);
+
+    const rows = [];
+    const list = createEl("div", "holder-names");
+    for (const detected of Array.isArray(item.detected_names) ? item.detected_names : []) {
+      const row = createEl("div", "holder-name-row");
+      row.appendChild(createEl("div", "holder-name", detected.name));
+      if (detected.person_id) {
+        const known = state.people.find((p) => p.person_id === detected.person_id);
+        row.appendChild(
+          createEl("span", "pill pill-emerald", `Recognized: ${known ? known.display_name : "existing person"}`)
+        );
+        list.appendChild(row);
+        continue;
+      }
+
+      const controls = createEl("div", "holder-controls");
+      const selId = nextUid("holder-map");
+      const field = createEl("div", "field");
+      const selLabel = createEl("label", "", "This is");
+      selLabel.htmlFor = selId;
+      const select = document.createElement("select");
+      select.id = selId;
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "Choose a person…";
+      select.appendChild(ph);
+      for (const person of state.people) {
+        const opt = document.createElement("option");
+        opt.value = person.person_id;
+        opt.textContent = `${person.display_name} (${formatAccountType(person.relationship)})`;
+        select.appendChild(opt);
+      }
+      const newOpt = document.createElement("option");
+      newOpt.value = NEW_PERSON_VALUE;
+      newOpt.textContent = "+ New person…";
+      select.appendChild(newOpt);
+      field.appendChild(selLabel);
+      field.appendChild(select);
+      controls.appendChild(field);
+
+      const newFields = createEl("div", "holder-new-person");
+      newFields.hidden = true;
+      const nameId = nextUid("holder-new-name");
+      const nameField = createEl("div", "field");
+      const nameLabel = createEl("label", "", "Display name");
+      nameLabel.htmlFor = nameId;
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.id = nameId;
+      nameInput.maxLength = 120;
+      nameInput.value = titleCaseName(detected.name);
+      nameField.appendChild(nameLabel);
+      nameField.appendChild(nameInput);
+
+      const relId = nextUid("holder-new-rel");
+      const relField = createEl("div", "field");
+      const relLabel = createEl("label", "", "Relationship");
+      relLabel.htmlFor = relId;
+      const relSelect = buildRelationshipSelect(relId);
+      relField.appendChild(relLabel);
+      relField.appendChild(relSelect);
+
+      const includeLabel = createEl("label", "checkbox-label");
+      const includeBox = document.createElement("input");
+      includeBox.type = "checkbox";
+      includeBox.checked = true;
+      includeLabel.appendChild(includeBox);
+      includeLabel.appendChild(document.createTextNode("Include in my totals"));
+
+      newFields.appendChild(nameField);
+      newFields.appendChild(relField);
+      newFields.appendChild(includeLabel);
+      controls.appendChild(newFields);
+
+      select.addEventListener("change", () => {
+        newFields.hidden = select.value !== NEW_PERSON_VALUE;
+        if (!newFields.hidden) nameInput.focus();
+      });
+
+      row.appendChild(controls);
+      list.appendChild(row);
+      rows.push({ name: detected.name, select, nameInput, relSelect, includeBox });
+    }
+    card.appendChild(list);
+
+    const error = createEl("div", "alert alert-rose");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    card.appendChild(error);
+
+    const actions = createEl("div", "form-actions");
+    const resolveBtn = makeButton("Confirm & Import", "btn btn-primary btn-sm");
+    resolveBtn.addEventListener("click", async () => {
+      showAlert(error, "");
+      const mappings = [];
+      for (const r of rows) {
+        if (!r.select.value) {
+          showAlert(error, `Choose who “${r.name}” is.`);
+          r.select.focus();
+          return;
+        }
+        if (r.select.value === NEW_PERSON_VALUE) {
+          const displayName = r.nameInput.value.trim();
+          if (!displayName) {
+            showAlert(error, "Enter a display name for the new person.");
+            r.nameInput.focus();
+            return;
+          }
+          mappings.push({
+            name: r.name,
+            new_person: {
+              display_name: displayName,
+              relationship: r.relSelect.value,
+              include_in_totals: r.includeBox.checked,
+            },
+          });
+        } else {
+          mappings.push({ name: r.name, person_id: r.select.value });
+        }
+      }
+      resolveBtn.disabled = true;
+      resolveBtn.textContent = "Importing…";
+      try {
+        const result = await apiFetch(
+          `/api/holder-review/${encodeURIComponent(item.statement_id)}/resolve`,
+          { method: "POST", body: { mappings } }
+        );
+        const inserted = Number(result && result.rows_inserted) || 0;
+        showToast(
+          `Holder confirmed. Imported ${inserted} transaction${inserted === 1 ? "" : "s"}.`,
+          "emerald"
+        );
+        await loadUnlockedData();
+      } catch (err) {
+        showAlert(error, err.message || "Could not resolve this statement.");
+        resolveBtn.disabled = false;
+        resolveBtn.textContent = "Confirm & Import";
+      }
+    });
+    if (rows.length === 0) {
+      card.appendChild(
+        createEl("p", "muted-copy", "Every name is recognized. Confirm to finish importing.")
+      );
+    }
+    actions.appendChild(resolveBtn);
+    card.appendChild(actions);
+    return card;
+  }
+
+  /* --------------------------------------------------------------------------
+   * Budgets Tab
+   * ------------------------------------------------------------------------ */
+
+  async function loadBudgets() {
+    state.budget.loading = true;
+    renderViewStatus(els.budgetStatus, "loading", "Loading budgets…");
+    clearNode(els.budgetList);
+    els.budgetMonthLabel.textContent = formatMonthLong(state.budget.month);
+    try {
+      const [mode, month] = await Promise.all([
+        apiFetch("/api/budgets/mode"),
+        apiFetch(`/api/budgets/month?month=${encodeURIComponent(state.budget.month)}`),
+      ]);
+      state.budget.mode = (mode && mode.mode) || (month && month.mode) || "category";
+      state.budget.data = month;
+      state.budget.error = null;
+    } catch (err) {
+      state.budget.data = null;
+      state.budget.error = err.message || "Could not load budgets.";
+    }
+    state.budget.loading = false;
+    renderBudgets();
+  }
+
+  function renderBudgets() {
+    els.budgetMonthLabel.textContent = formatMonthLong(state.budget.month);
+    for (const btn of els.budgetModeToggle) {
+      const active = btn.dataset.budgetMode === state.budget.mode;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    clearNode(els.budgetList);
+
+    if (state.budget.error) {
+      els.budgetRtaCard.hidden = true;
+      els.budgetSummary.textContent = "";
+      renderViewStatus(els.budgetStatus, "error", state.budget.error, loadBudgets);
+      return;
+    }
+    const data = state.budget.data;
+    if (!data) return;
+
+    const zeroBased = state.budget.mode === "zero_based";
+    els.budgetRtaCard.hidden = !zeroBased;
+    if (zeroBased) {
+      const rta = Number(data.ready_to_assign_cents) || 0;
+      els.budgetRta.textContent = formatCents(rta);
+      els.budgetRta.classList.toggle("text-rose", rta < 0);
+      els.budgetRta.classList.toggle("text-emerald", rta > 0);
+      els.budgetRtaSub.textContent = `Income ${formatCents(data.income_cents)} · Assigned ${formatCents(data.assigned_total_cents)}`;
+    }
+    els.budgetSummary.textContent = `Assigned ${formatCents(data.assigned_total_cents)} · Income ${formatCents(data.income_cents)}`;
+
+    const cats = Array.isArray(data.categories) ? data.categories : [];
+    populateBudgetAddSelect(cats);
+    if (cats.length === 0) {
+      renderViewStatus(
+        els.budgetStatus,
+        "empty",
+        `No budgets for ${formatMonthLong(state.budget.month)} yet. Add a category below to assign money to it.`
+      );
+      return;
+    }
+    renderViewStatus(els.budgetStatus, null);
+    for (const cat of cats) {
+      els.budgetList.appendChild(buildBudgetRow(cat));
+    }
+  }
+
+  function populateBudgetAddSelect(budgeted) {
+    const taken = new Set(budgeted.map((c) => c.category_id));
+    const available = getAllCategories().filter((c) => !taken.has(c.category_id));
+    const select = buildCategorySelect(available, null);
+    clearNode(els.budgetAddCategory);
+    while (select.firstChild) els.budgetAddCategory.appendChild(select.firstChild);
+    els.budgetAddCategory.value = "";
+  }
+
+  function buildBudgetRow(cat) {
+    const row = createEl("div", "budget-row");
+    const name = cat.category_name || formatCategoryLabel(cat.category_id);
+
+    const head = createEl("div", "budget-row-head");
+    const nameWrap = createEl("div", "budget-name-wrap");
+    nameWrap.appendChild(createEl("span", "cat-name", name));
+    if (cat.status) {
+      const st = String(cat.status).toLowerCase();
+      const cls =
+        st.includes("over") ? "pill pill-rose" : st.includes("near") || st.includes("warn") ? "pill pill-amber" : "pill pill-muted";
+      nameWrap.appendChild(createEl("span", cls, formatAccountType(cat.status)));
+    }
+    head.appendChild(nameWrap);
+
+    const available = Number(cat.available_cents) || 0;
+    const availWrap = createEl("div", "budget-available");
+    availWrap.appendChild(createEl("span", "eq-label", "Available"));
+    availWrap.appendChild(
+      createEl("span", available < 0 ? "money text-rose budget-available-amt" : "money budget-available-amt", formatCents(available))
+    );
+    head.appendChild(availWrap);
+    row.appendChild(head);
+
+    const funded = (Number(cat.assigned_cents) || 0) + (Number(cat.carry_cents) || 0);
+    const spent = Math.max(0, Number(cat.spent_cents) || 0);
+    const progress = document.createElement("progress");
+    progress.className = available < 0 ? "cat-progress is-over" : "cat-progress";
+    progress.max = Math.max(funded, spent, 1);
+    progress.value = spent;
+    progress.setAttribute("aria-label", `${name}: ${formatCents(spent)} spent of ${formatCents(funded)}`);
+    row.appendChild(progress);
+
+    const controls = createEl("div", "budget-controls");
+    const assignField = createEl("div", "budget-assign");
+    const inputId = nextUid("budget-assign");
+    const label = createEl("label", "eq-label", "Assigned");
+    label.htmlFor = inputId;
+    const input = makeMoneyInput(cat.assigned_cents);
+    input.id = inputId;
+    assignField.appendChild(label);
+    assignField.appendChild(input);
+    controls.appendChild(assignField);
+
+    const facts = createEl("div", "budget-facts");
+    facts.appendChild(createEl("span", "mono-subtle money", `Spent ${formatCents(cat.spent_cents)}`));
+    if (Number(cat.carry_cents)) {
+      facts.appendChild(createEl("span", "mono-subtle money", `Carry ${formatCents(cat.carry_cents, { showPlus: true })}`));
+    }
+    controls.appendChild(facts);
+
+    const rollLabel = createEl("label", "checkbox-label");
+    const rollBox = document.createElement("input");
+    rollBox.type = "checkbox";
+    rollBox.checked = Boolean(cat.rollover);
+    rollLabel.appendChild(rollBox);
+    rollLabel.appendChild(document.createTextNode("Rollover"));
+    controls.appendChild(rollLabel);
+    row.appendChild(controls);
+
+    const rowError = createEl("div", "inline-error");
+    rowError.setAttribute("role", "alert");
+    rowError.hidden = true;
+    row.appendChild(rowError);
+
+    const saveAssigned = async () => {
+      const cents = parseDollarsToCents(input.value);
+      if (cents === null) {
+        showAlert(rowError, "Enter a dollar amount like 250 or 250.00.");
+        input.setAttribute("aria-invalid", "true");
+        return;
+      }
+      input.removeAttribute("aria-invalid");
+      showAlert(rowError, "");
+      if (cents === Number(cat.assigned_cents)) return;
+      input.disabled = true;
+      try {
+        await apiFetch(
+          `/api/budgets/month/${encodeURIComponent(state.budget.month)}/${encodeURIComponent(cat.category_id)}`,
+          { method: "PUT", body: { assigned_cents: cents } }
+        );
+        showToast(`${name}: assigned ${formatCents(cents)}.`, "emerald");
+        await loadBudgets();
+      } catch (err) {
+        input.disabled = false;
+        showAlert(rowError, err.message || "Could not save the assignment.");
+      }
+    };
+    input.addEventListener("change", saveAssigned);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        input.blur();
+      }
+    });
+
+    rollBox.addEventListener("change", async () => {
+      const wanted = rollBox.checked;
+      rollBox.disabled = true;
+      showAlert(rowError, "");
+      try {
+        await apiFetch(`/api/budgets/${encodeURIComponent(cat.category_id)}/rollover`, {
+          method: "PUT",
+          body: { rollover: wanted },
+        });
+        showToast(`${name}: rollover ${wanted ? "on" : "off"}.`, "emerald");
+        await loadBudgets();
+      } catch (err) {
+        rollBox.checked = !wanted;
+        rollBox.disabled = false;
+        const message =
+          err.status === 409
+            ? "Set a monthly budget first (Advisor → Monthly Budgets), then turn on rollover."
+            : err.message || "Could not change rollover.";
+        showAlert(rowError, message);
+      }
+    });
+    return row;
+  }
+
+  async function handleBudgetAssignAdd(event) {
+    event.preventDefault();
+    const categoryId = els.budgetAddCategory.value;
+    const cents = parseDollarsToCents(els.budgetAddAmount.value);
+    if (!categoryId) {
+      showToast("Choose a category to budget.", "amber");
+      els.budgetAddCategory.focus();
+      return;
+    }
+    if (cents === null) {
+      showToast("Enter a dollar amount like 250 or 250.00.", "amber");
+      els.budgetAddAmount.focus();
+      return;
+    }
+    els.btnBudgetAdd.disabled = true;
+    try {
+      await apiFetch(
+        `/api/budgets/month/${encodeURIComponent(state.budget.month)}/${encodeURIComponent(categoryId)}`,
+        { method: "PUT", body: { assigned_cents: cents } }
+      );
+      els.budgetAddAmount.value = "";
+      showToast(`${formatCategoryLabel(categoryId)}: assigned ${formatCents(cents)}.`, "emerald");
+      await loadBudgets();
+    } catch (err) {
+      showToast(err.message || "Could not assign budget.", "rose");
+    } finally {
+      els.btnBudgetAdd.disabled = false;
+    }
+  }
+
+  async function setBudgetMode(mode) {
+    if (mode === state.budget.mode) return;
+    try {
+      const res = await apiFetch("/api/budgets/mode", { method: "PUT", body: { mode } });
+      state.budget.mode = (res && res.mode) || mode;
+      showToast(mode === "zero_based" ? "Zero-based budgeting on." : "Category budgeting on.", "emerald");
+      await loadBudgets();
+    } catch (err) {
+      showToast(err.message || "Could not change budget mode.", "rose");
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Goals Tab
+   * ------------------------------------------------------------------------ */
+
+  async function loadGoals() {
+    renderViewStatus(els.goalsStatus, "loading", "Loading goals…");
+    clearNode(els.goalsList);
+    try {
+      const data = await apiFetch(
+        `/api/goals${state.goals.showArchived ? "?include_archived=true" : ""}`
+      );
+      state.goals.items = data && Array.isArray(data.items) ? data.items : [];
+      state.goals.error = null;
+    } catch (err) {
+      state.goals.items = [];
+      state.goals.error = err.message || "Could not load goals.";
+    }
+    renderGoals();
+  }
+
+  function renderGoals() {
+    clearNode(els.goalsList);
+    if (state.goals.error) {
+      renderViewStatus(els.goalsStatus, "error", state.goals.error, loadGoals);
+      return;
+    }
+    if (state.goals.items.length === 0) {
+      renderViewStatus(els.goalsStatus, "empty", "No goals yet. Create one to start tracking progress.");
+      return;
+    }
+    renderViewStatus(els.goalsStatus, null);
+    for (const goal of state.goals.items) {
+      els.goalsList.appendChild(buildGoalCard(goal));
+    }
+  }
+
+  function buildGoalCard(goal) {
+    const card = createEl("article", goal.archived ? "card goal-card is-archived" : "card goal-card");
+    const titleId = nextUid("goal-title");
+    card.setAttribute("aria-labelledby", titleId);
+
+    const head = createEl("div", "goal-head");
+    const titleWrap = createEl("div", "goal-title-wrap");
+    const title = createEl("h3", "goal-name", goal.name);
+    title.id = titleId;
+    titleWrap.appendChild(title);
+    const pills = createEl("div", "review-meta-row");
+    pills.appendChild(createEl("span", "pill", GOAL_KIND_LABELS[goal.kind] || formatAccountType(goal.kind)));
+    if (goal.archived) {
+      pills.appendChild(createEl("span", "pill pill-muted", "Archived"));
+    } else {
+      pills.appendChild(
+        createEl("span", goal.on_track ? "pill pill-emerald" : "pill pill-amber", goal.on_track ? "On track" : "Behind")
+      );
+    }
+    titleWrap.appendChild(pills);
+    head.appendChild(titleWrap);
+
+    const amounts = createEl("div", "goal-amounts");
+    amounts.appendChild(createEl("span", "goal-current money", formatCents(goal.current_cents)));
+    amounts.appendChild(createEl("span", "mono-subtle money", `of ${formatCents(goal.target_cents)}`));
+    head.appendChild(amounts);
+    card.appendChild(head);
+
+    const pct = Math.max(0, Math.min(100, Number(goal.pct_complete) || 0));
+    const progress = document.createElement("progress");
+    progress.className = "cat-progress goal-progress";
+    progress.max = 100;
+    progress.value = pct;
+    progress.setAttribute("aria-label", `${goal.name}: ${pct}% complete`);
+    card.appendChild(progress);
+
+    const facts = createEl("div", "goal-facts");
+    facts.appendChild(createEl("span", "mono-subtle", `${pct}% complete`));
+    facts.appendChild(
+      createEl(
+        "span",
+        "mono-subtle",
+        goal.target_date ? `Target ${formatShortDate(goal.target_date, true)}` : "No target date"
+      )
+    );
+    if (Number(goal.monthly_contribution_cents) > 0) {
+      facts.appendChild(createEl("span", "mono-subtle money", `${formatCents(goal.monthly_contribution_cents)}/mo`));
+    }
+    if (goal.target_date) {
+      facts.appendChild(createEl("span", "mono-subtle money", `Projected ${formatCents(goal.projected_cents)}`));
+    }
+    if (goal.payoff_date) {
+      facts.appendChild(createEl("span", "mono-subtle", `Payoff ${formatShortDate(goal.payoff_date, true)}`));
+    }
+    if (goal.linked_account_id) {
+      const acct = getKnownAccounts().find((a) => a.account_id === goal.linked_account_id);
+      facts.appendChild(createEl("span", "pill", acct ? acct.display_label : "Linked account"));
+    }
+    card.appendChild(facts);
+
+    if (goal.archived) return card;
+
+    const actions = createEl("div", "form-actions");
+    const contribForm = createEl("form", "goal-contrib-form");
+    contribForm.noValidate = true;
+    contribForm.hidden = true;
+
+    const editBtn = makeButton("Edit", "btn btn-ghost btn-sm", () => openGoalForm(goal), `Edit ${goal.name}`);
+    const contribBtn = makeButton("Add Contribution", "btn btn-ghost btn-sm", null, `Add contribution to ${goal.name}`);
+    contribBtn.setAttribute("aria-expanded", "false");
+    const archiveBtn = makeButton("Archive", "btn btn-outline-danger btn-sm", null, `Archive ${goal.name}`);
+    let archiveArmed = false;
+    archiveBtn.addEventListener("click", async () => {
+      if (!archiveArmed) {
+        archiveArmed = true;
+        archiveBtn.textContent = "Confirm Archive";
+        window.setTimeout(() => {
+          archiveArmed = false;
+          archiveBtn.textContent = "Archive";
+        }, 4000);
+        return;
+      }
+      archiveBtn.disabled = true;
+      try {
+        await apiFetch(`/api/goals/${encodeURIComponent(goal.goal_id)}/archive`, { method: "POST" });
+        showToast(`Archived “${goal.name}”.`, "emerald");
+        await loadGoals();
+      } catch (err) {
+        archiveBtn.disabled = false;
+        showToast(err.message || "Could not archive goal.", "rose");
+      }
+    });
+
+    const monthId = nextUid("contrib-month");
+    const amtId = nextUid("contrib-amt");
+    const monthField = createEl("div", "field");
+    const monthLabel = createEl("label", "", "Month");
+    monthLabel.htmlFor = monthId;
+    const monthInput = document.createElement("input");
+    monthInput.type = "month";
+    monthInput.id = monthId;
+    monthInput.value = currentMonthKey();
+    monthField.appendChild(monthLabel);
+    monthField.appendChild(monthInput);
+    const amtField = createEl("div", "field");
+    const amtLabel = createEl("label", "", "Amount ($)");
+    amtLabel.htmlFor = amtId;
+    const amtInput = makeMoneyInput(null);
+    amtInput.id = amtId;
+    amtField.appendChild(amtLabel);
+    amtField.appendChild(amtInput);
+    const contribSave = createEl("button", "btn btn-primary btn-sm", "Save");
+    contribSave.type = "submit";
+    const contribError = createEl("div", "inline-error");
+    contribError.setAttribute("role", "alert");
+    contribError.hidden = true;
+    contribForm.appendChild(monthField);
+    contribForm.appendChild(amtField);
+    contribForm.appendChild(contribSave);
+    contribForm.appendChild(contribError);
+
+    contribBtn.addEventListener("click", () => {
+      contribForm.hidden = !contribForm.hidden;
+      contribBtn.setAttribute("aria-expanded", String(!contribForm.hidden));
+      if (!contribForm.hidden) amtInput.focus();
+    });
+    contribForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const cents = parseDollarsToCents(amtInput.value);
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthInput.value)) {
+        showAlert(contribError, "Pick a month.");
+        monthInput.focus();
+        return;
+      }
+      if (cents === null || cents === 0) {
+        showAlert(contribError, "Enter a contribution amount like 100 or 100.00.");
+        amtInput.focus();
+        return;
+      }
+      showAlert(contribError, "");
+      contribSave.disabled = true;
+      try {
+        await apiFetch(`/api/goals/${encodeURIComponent(goal.goal_id)}/contributions`, {
+          method: "POST",
+          body: { month: monthInput.value, amount_cents: cents },
+        });
+        showToast(`Added ${formatCents(cents)} to “${goal.name}”.`, "emerald");
+        await loadGoals();
+      } catch (err) {
+        contribSave.disabled = false;
+        showAlert(contribError, err.message || "Could not save contribution.");
+      }
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(contribBtn);
+    actions.appendChild(archiveBtn);
+    card.appendChild(actions);
+    card.appendChild(contribForm);
+    return card;
+  }
+
+  function populateGoalAccountSelect(selectedId) {
+    clearNode(els.goalAccount);
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = "None";
+    els.goalAccount.appendChild(none);
+    for (const acct of getKnownAccounts()) {
+      const opt = document.createElement("option");
+      opt.value = acct.account_id;
+      opt.textContent = acct.display_label || formatAccountType(acct.account_type);
+      els.goalAccount.appendChild(opt);
+    }
+    els.goalAccount.value = selectedId || "";
+  }
+
+  function openGoalForm(goal) {
+    state.goals.editingId = goal ? goal.goal_id : null;
+    els.goalFormTitle.textContent = goal ? `Edit “${goal.name}”` : "New Goal";
+    els.goalName.value = goal ? goal.name : "";
+    els.goalKind.value = goal ? goal.kind : "savings";
+    els.goalTarget.value = goal ? centsToInputValue(goal.target_cents) : "";
+    els.goalDate.value = goal && goal.target_date ? goal.target_date : "";
+    els.goalMonthly.value = goal && Number(goal.monthly_contribution_cents) ? centsToInputValue(goal.monthly_contribution_cents) : "";
+    populateGoalAccountSelect(goal ? goal.linked_account_id : "");
+    showAlert(els.goalFormError, "");
+    els.goalFormCard.hidden = false;
+    els.btnGoalNew.setAttribute("aria-expanded", "true");
+    els.goalName.focus();
+  }
+
+  function closeGoalForm() {
+    state.goals.editingId = null;
+    els.goalFormCard.hidden = true;
+    els.btnGoalNew.setAttribute("aria-expanded", "false");
+  }
+
+  async function handleGoalSubmit(event) {
+    event.preventDefault();
+    showAlert(els.goalFormError, "");
+    const name = els.goalName.value.trim();
+    const target = parseDollarsToCents(els.goalTarget.value);
+    const monthlyRaw = els.goalMonthly.value.trim();
+    const monthly = monthlyRaw ? parseDollarsToCents(monthlyRaw) : 0;
+    if (!name) {
+      showAlert(els.goalFormError, "Give the goal a name.");
+      els.goalName.focus();
+      return;
+    }
+    if (target === null || target <= 0) {
+      showAlert(els.goalFormError, "Enter a target amount greater than zero.");
+      els.goalTarget.focus();
+      return;
+    }
+    if (monthly === null) {
+      showAlert(els.goalFormError, "Monthly contribution must be a dollar amount like 200.00.");
+      els.goalMonthly.focus();
+      return;
+    }
+    const body = {
+      name,
+      kind: els.goalKind.value,
+      target_cents: target,
+      target_date: els.goalDate.value || null,
+      monthly_contribution_cents: monthly,
+      linked_account_id: els.goalAccount.value || null,
+    };
+    const editing = state.goals.editingId;
+    els.btnGoalSave.disabled = true;
+    try {
+      await apiFetch(editing ? `/api/goals/${encodeURIComponent(editing)}` : "/api/goals", {
+        method: editing ? "PUT" : "POST",
+        body,
+      });
+      showToast(editing ? "Goal updated." : "Goal created.", "emerald");
+      closeGoalForm();
+      await loadGoals();
+      els.btnGoalNew.focus();
+    } catch (err) {
+      showAlert(els.goalFormError, err.message || "Could not save goal.");
+    } finally {
+      els.btnGoalSave.disabled = false;
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * Transactions: tags, note, and split editor
+   * ------------------------------------------------------------------------ */
+
+  async function loadTags() {
+    try {
+      const data = await apiFetch("/api/tags");
+      state.tags = data && Array.isArray(data.items) ? data.items : [];
+    } catch (_err) {
+      state.tags = [];
+    }
+  }
+
+  function tagIdsForNames(names) {
+    const byName = new Map(state.tags.map((t) => [String(t.name).toLowerCase(), t.tag_id]));
+    const ids = [];
+    for (const n of names || []) {
+      const id = byName.get(String(n).toLowerCase());
+      if (id) ids.push(id);
+    }
+    return ids;
+  }
+
+  function buildTagChips(names) {
+    const wrap = createEl("div", "tag-chips");
+    for (const n of names || []) {
+      wrap.appendChild(createEl("span", "tag-chip", n));
+    }
+    return wrap;
+  }
+
+  function buildTxDetailRow(tx, onChanged) {
+    const tr = createEl("tr", "tx-detail-row");
+    const td = document.createElement("td");
+    td.colSpan = 7;
+    const panel = createEl("div", "tx-detail");
+    td.appendChild(panel);
+    tr.appendChild(td);
+    const primaryName = tx.normalized_merchant || tx.raw_description || "transaction";
+
+    // --- Tags ---
+    const tagSection = createEl("section", "tx-detail-section");
+    tagSection.setAttribute("aria-label", `Tags for ${primaryName}`);
+    tagSection.appendChild(createEl("h3", "tx-detail-title", "Tags"));
+    const selected = new Set(tagIdsForNames(tx.tags));
+    const tagPicker = createEl("div", "tag-chips");
+    const renderPicker = () => {
+      clearNode(tagPicker);
+      if (state.tags.length === 0) {
+        tagPicker.appendChild(createEl("span", "mono-subtle", "No tags yet. Create one below."));
+      }
+      for (const tag of state.tags) {
+        const on = selected.has(tag.tag_id);
+        const chip = makeButton(tag.name, on ? "tag-chip tag-toggle is-on" : "tag-chip tag-toggle");
+        chip.setAttribute("aria-pressed", String(on));
+        chip.addEventListener("click", () => {
+          if (selected.has(tag.tag_id)) selected.delete(tag.tag_id);
+          else selected.add(tag.tag_id);
+          renderPicker();
+          const again = Array.from(tagPicker.querySelectorAll("button")).find((b) => b.textContent === tag.name);
+          if (again) again.focus();
+        });
+        tagPicker.appendChild(chip);
+      }
+    };
+    renderPicker();
+    tagSection.appendChild(tagPicker);
+
+    const newTagRow = createEl("div", "inline-form");
+    const newTagInput = document.createElement("input");
+    newTagInput.type = "text";
+    newTagInput.maxLength = 60;
+    newTagInput.placeholder = "New tag";
+    newTagInput.setAttribute("aria-label", "New tag name");
+    const addTagBtn = makeButton("Create Tag", "btn btn-ghost btn-sm");
+    const saveTagsBtn = makeButton("Save Tags", "btn btn-primary btn-sm");
+    const createTag = async () => {
+      const name = newTagInput.value.trim();
+      if (!name) {
+        newTagInput.focus();
+        return;
+      }
+      addTagBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/tags", { method: "POST", body: { name } });
+        const tag = res && (res.tag || res);
+        await loadTags();
+        const created = (tag && tag.tag_id && tag) || state.tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+        if (created) selected.add(created.tag_id);
+        newTagInput.value = "";
+        renderPicker();
+      } catch (err) {
+        if (err.status === 409) {
+          await loadTags();
+          const existing = state.tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+          if (existing) selected.add(existing.tag_id);
+          newTagInput.value = "";
+          renderPicker();
+        } else {
+          showToast(err.message || "Could not create tag.", "rose");
+        }
+      } finally {
+        addTagBtn.disabled = false;
+      }
+    };
+    addTagBtn.addEventListener("click", createTag);
+    newTagInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        createTag();
+      }
+    });
+    saveTagsBtn.addEventListener("click", async () => {
+      saveTagsBtn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/transactions/${encodeURIComponent(tx.tx_id)}/tags`, {
+          method: "PUT",
+          body: { tag_ids: Array.from(selected) },
+        });
+        if (res && res.transaction) tx.tags = res.transaction.tags;
+        showToast("Tags saved.", "emerald");
+        onChanged();
+      } catch (err) {
+        showToast(err.message || "Could not save tags.", "rose");
+      } finally {
+        saveTagsBtn.disabled = false;
+      }
+    });
+    newTagRow.appendChild(newTagInput);
+    newTagRow.appendChild(addTagBtn);
+    newTagRow.appendChild(saveTagsBtn);
+    tagSection.appendChild(newTagRow);
+    panel.appendChild(tagSection);
+
+    // --- Note ---
+    const noteSection = createEl("section", "tx-detail-section");
+    noteSection.setAttribute("aria-label", `Note for ${primaryName}`);
+    noteSection.appendChild(createEl("h3", "tx-detail-title", "Note"));
+    const noteId = nextUid("tx-note");
+    const noteLabel = createEl("label", "sr-only", `Note for ${primaryName}`);
+    noteLabel.htmlFor = noteId;
+    const noteArea = document.createElement("textarea");
+    noteArea.id = noteId;
+    noteArea.rows = 2;
+    noteArea.maxLength = 500;
+    noteArea.className = "note-input";
+    noteArea.placeholder = "Add a note…";
+    noteArea.value = tx.note || "";
+    const saveNoteBtn = makeButton("Save Note", "btn btn-primary btn-sm");
+    saveNoteBtn.addEventListener("click", async () => {
+      saveNoteBtn.disabled = true;
+      try {
+        const text = noteArea.value.trim();
+        const res = await apiFetch(`/api/transactions/${encodeURIComponent(tx.tx_id)}/note`, {
+          method: "PUT",
+          body: { note: text || null },
+        });
+        tx.note = res && res.transaction ? res.transaction.note : text;
+        showToast("Note saved.", "emerald");
+        onChanged();
+      } catch (err) {
+        showToast(err.message || "Could not save note.", "rose");
+      } finally {
+        saveNoteBtn.disabled = false;
+      }
+    });
+    noteSection.appendChild(noteLabel);
+    noteSection.appendChild(noteArea);
+    const noteActions = createEl("div", "form-actions");
+    noteActions.appendChild(saveNoteBtn);
+    noteSection.appendChild(noteActions);
+    panel.appendChild(noteSection);
+
+    // --- Splits ---
+    const splitSection = createEl("section", "tx-detail-section tx-detail-splits");
+    splitSection.setAttribute("aria-label", `Split ${primaryName}`);
+    splitSection.appendChild(createEl("h3", "tx-detail-title", "Split"));
+    const splitStatus = createEl("div", "view-status");
+    splitStatus.hidden = true;
+    splitSection.appendChild(splitStatus);
+    const splitBody = createEl("div", "split-editor");
+    splitBody.hidden = true;
+    splitSection.appendChild(splitBody);
+    panel.appendChild(splitSection);
+
+    const loadSplits = async () => {
+      renderViewStatus(splitStatus, "loading", "Loading splits…");
+      splitBody.hidden = true;
+      try {
+        const res = await apiFetch(`/api/transactions/${encodeURIComponent(tx.tx_id)}/splits`);
+        renderViewStatus(splitStatus, null);
+        renderSplitEditor(splitBody, tx, res && Array.isArray(res.items) ? res.items : [], loadSplits);
+        splitBody.hidden = false;
+      } catch (err) {
+        renderViewStatus(splitStatus, "error", err.message || "Could not load splits.", loadSplits);
+      }
+    };
+    loadSplits();
+    return tr;
+  }
+
+  function renderSplitEditor(container, tx, existing, reload) {
+    clearNode(container);
+    const parent = Number(tx.amount_cents) || 0;
+    if (parent === 0) {
+      container.appendChild(createEl("p", "muted-copy", "Zero-amount transactions cannot be split."));
+      return;
+    }
+    const sign = parent < 0 ? -1 : 1;
+    const total = Math.abs(parent);
+    const categories = getAllCategories();
+    const rows = [];
+
+    const rowsWrap = createEl("div", "split-rows");
+    const summary = createEl("div", "split-summary");
+    summary.setAttribute("aria-live", "polite");
+    const totalEl = createEl("span", "mono-subtle money", "");
+    const remainingEl = createEl("span", "split-remaining money", "");
+    summary.appendChild(totalEl);
+    summary.appendChild(remainingEl);
+    const hint = createEl("span", "mono-subtle split-hint", "");
+
+    const saveBtn = makeButton("Save Split", "btn btn-primary btn-sm");
+    const addBtn = makeButton("Add Row", "btn btn-ghost btn-sm");
+    const clearBtn = makeButton("Remove Split", "btn btn-outline-danger btn-sm");
+    clearBtn.hidden = existing.length === 0;
+
+    const recompute = () => {
+      let allocated = 0;
+      let valid = rows.length >= 2;
+      for (const r of rows) {
+        const cents = parseDollarsToCents(r.amount.value);
+        const bad = r.amount.value.trim() !== "" && (cents === null || cents === 0);
+        r.amount.toggleAttribute("aria-invalid", bad);
+        if (cents === null || cents === 0 || !r.category.value) valid = false;
+        allocated += cents || 0;
+      }
+      const remaining = total - allocated;
+      if (remaining !== 0) valid = false;
+      totalEl.textContent = `Total ${formatCents(total)} · Allocated ${formatCents(allocated)}`;
+      remainingEl.textContent = `Remaining ${formatCents(remaining)}`;
+      remainingEl.className = remaining === 0 ? "split-remaining money text-emerald" : "split-remaining money text-rose";
+      if (rows.length < 2) hint.textContent = "A split needs at least 2 rows.";
+      else if (remaining !== 0) hint.textContent = "Rows must add up exactly to the transaction amount.";
+      else if (!valid) hint.textContent = "Every row needs a category and an amount.";
+      else hint.textContent = "Ready to save.";
+      saveBtn.disabled = !valid;
+      for (const r of rows) r.remove.disabled = rows.length <= 2;
+    };
+
+    const addRow = (categoryId, cents) => {
+      const idx = rows.length + 1;
+      const row = createEl("div", "split-row");
+      const category = buildCategorySelect(categories, categoryId);
+      category.className = "split-category";
+      category.setAttribute("aria-label", `Split ${idx} category`);
+      const amount = makeMoneyInput(cents ? Math.abs(cents) : null, `Split ${idx} amount in dollars`);
+      const remove = makeButton("×", "btn btn-ghost btn-sm icon-btn", null, `Remove split row ${idx}`);
+      const entry = { row, category, amount, remove };
+      remove.addEventListener("click", () => {
+        const at = rows.indexOf(entry);
+        if (at >= 0) rows.splice(at, 1);
+        row.remove();
+        recompute();
+        const next = rows[Math.min(at, rows.length - 1)];
+        if (next) next.amount.focus();
+      });
+      category.addEventListener("change", recompute);
+      amount.addEventListener("input", recompute);
+      row.appendChild(category);
+      row.appendChild(amount);
+      row.appendChild(remove);
+      rowsWrap.appendChild(row);
+      rows.push(entry);
+      return entry;
+    };
+
+    if (existing.length > 0) {
+      for (const s of existing) addRow(s.category_id, s.amount_cents);
+    } else {
+      addRow(tx.category_id, total);
+      addRow("", null);
+    }
+
+    addBtn.addEventListener("click", () => {
+      const entry = addRow("", null);
+      recompute();
+      entry.category.focus();
+    });
+
+    saveBtn.addEventListener("click", async () => {
+      const splits = rows.map((r) => ({
+        category_id: r.category.value,
+        amount_cents: sign * parseDollarsToCents(r.amount.value),
+      }));
+      saveBtn.disabled = true;
+      try {
+        await apiFetch(`/api/transactions/${encodeURIComponent(tx.tx_id)}/splits`, {
+          method: "PUT",
+          body: { splits },
+        });
+        showToast(`Split into ${splits.length} categories.`, "emerald");
+        await reload();
+      } catch (err) {
+        showToast(err.message || "Could not save split.", "rose");
+        recompute();
+      }
+    });
+
+    clearBtn.addEventListener("click", async () => {
+      clearBtn.disabled = true;
+      try {
+        await apiFetch(`/api/transactions/${encodeURIComponent(tx.tx_id)}/splits`, {
+          method: "PUT",
+          body: { splits: [] },
+        });
+        showToast("Split removed.", "emerald");
+        await reload();
+      } catch (err) {
+        clearBtn.disabled = false;
+        showToast(err.message || "Could not remove split.", "rose");
+      }
+    });
+
+    container.appendChild(rowsWrap);
+    container.appendChild(summary);
+    container.appendChild(hint);
+    const actions = createEl("div", "form-actions");
+    actions.appendChild(addBtn);
+    actions.appendChild(saveBtn);
+    actions.appendChild(clearBtn);
+    container.appendChild(actions);
+    recompute();
+  }
+
+  /* --------------------------------------------------------------------------
+   * Wave 1.8 loading, reset, and top-bar offset for the Ask slide-over
+   * ------------------------------------------------------------------------ */
+
+  async function loadWave18Extras() {
+    await Promise.all([loadAlerts(), loadForecast(), loadHolderReview(), loadTags()]);
+    if (state.activeTab === "budgets") await loadBudgets();
+    else if (state.activeTab === "goals") await loadGoals();
+  }
+
+  function resetWave18State() {
+    state.alerts.items = [];
+    state.alerts.error = null;
+    setAlertsOpen(false);
+    renderAlerts();
+    state.forecast.data = null;
+    state.forecast.error = null;
+    clearNode(els.forecastEvents);
+    els.forecastBody.hidden = true;
+    renderViewStatus(els.forecastStatus, null);
+    state.holderReview.items = [];
+    state.holderReview.error = null;
+    state.people = [];
+    clearNode(els.holderReviewList);
+    els.holderReviewSection.hidden = true;
+    state.budget.data = null;
+    state.budget.error = null;
+    clearNode(els.budgetList);
+    els.budgetRtaCard.hidden = true;
+    state.goals.items = [];
+    state.goals.error = null;
+    clearNode(els.goalsList);
+    closeGoalForm();
+    state.tags = [];
+    state.txExpanded.clear();
+  }
+
+  // Keep the Ask Paydar slide-over below the sticky top bar so Lock stays clickable.
+  function syncTopbarOffset() {
+    const topbar = els.screenMain.querySelector(".topbar");
+    if (!topbar) return;
+    const height = els.screenMain.hidden ? 0 : Math.ceil(topbar.getBoundingClientRect().bottom);
+    document.documentElement.style.setProperty("--topbar-offset", `${Math.max(0, height)}px`);
+  }
+
+  function bindWave18Events() {
+    els.btnAlerts.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setAlertsOpen(!state.alerts.open);
+    });
+    els.btnAlertsReadAll.addEventListener("click", markAllAlertsRead);
+    document.addEventListener("click", (event) => {
+      if (state.alerts.open && !event.target.closest(".alerts-wrap")) setAlertsOpen(false);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.alerts.open) {
+        event.preventDefault();
+        setAlertsOpen(false);
+        els.btnAlerts.focus();
+      }
+    });
+
+    for (const btn of els.forecastToggle) {
+      btn.addEventListener("click", () => {
+        const days = Number(btn.dataset.forecastDays);
+        if (days === state.forecast.days) return;
+        state.forecast.days = days;
+        loadForecast();
+      });
+    }
+
+    els.btnBudgetPrev.addEventListener("click", () => {
+      state.budget.month = shiftMonthKey(state.budget.month, -1);
+      loadBudgets();
+    });
+    els.btnBudgetNext.addEventListener("click", () => {
+      state.budget.month = shiftMonthKey(state.budget.month, 1);
+      loadBudgets();
+    });
+    for (const btn of els.budgetModeToggle) {
+      btn.addEventListener("click", () => setBudgetMode(btn.dataset.budgetMode));
+    }
+    els.formBudgetAssign.addEventListener("submit", handleBudgetAssignAdd);
+
+    els.btnGoalNew.addEventListener("click", () => {
+      if (!els.goalFormCard.hidden && !state.goals.editingId) {
+        closeGoalForm();
+      } else {
+        openGoalForm(null);
+      }
+    });
+    els.btnGoalCancel.addEventListener("click", () => {
+      closeGoalForm();
+      els.btnGoalNew.focus();
+    });
+    els.formGoal.addEventListener("submit", handleGoalSubmit);
+    els.goalsShowArchived.addEventListener("change", () => {
+      state.goals.showArchived = els.goalsShowArchived.checked;
+      loadGoals();
+    });
+
+    const topbar = els.screenMain.querySelector(".topbar");
+    if (topbar && "ResizeObserver" in window) {
+      new ResizeObserver(syncTopbarOffset).observe(topbar);
+    }
+    window.addEventListener("resize", syncTopbarOffset);
   }
 
   /* --------------------------------------------------------------------------
@@ -3008,6 +4631,7 @@
     els.btnLockVault.addEventListener("click", handleLockVault);
 
     document.addEventListener("keydown", handleKeyDown);
+    bindWave18Events();
   }
 
   async function boot() {
