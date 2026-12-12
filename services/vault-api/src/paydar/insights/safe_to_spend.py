@@ -17,7 +17,7 @@ from paydar.ledger.models import (
     TxStatus,
 )
 from paydar.ledger.money import user_cents
-from paydar.store.repos import AccountRow, Repos, StatementRow, TransactionRow
+from paydar.store.repos import AccountRow, GoalRow, Repos, StatementRow, TransactionRow
 from paydar.store.vault import Vault
 
 _LIQUID_ACCOUNT_TYPES = frozenset({"checking", "savings", "cash"})
@@ -313,6 +313,11 @@ def estimate_next_payday(
     )
 
 
+def active_goal_contributions_cents(goals: Sequence[GoalRow]) -> int:
+    """Sum of active goals' monthly contributions: the Safe-to-Spend savings set-aside."""
+    return sum(g.monthly_contribution_cents for g in goals if not g.archived)
+
+
 def compute_safe_to_spend(  # noqa: PLR0913
     *,
     accounts: Sequence[AccountRow],
@@ -540,6 +545,7 @@ def compute_dashboard_insights(
         categories = repos.list_categories(active_only=False)
         statements = repos.list_statements()
         transactions = repos.list_transactions()
+        goals = repos.list_goals()
 
     accounts_by_id = {a.account_id: a for a in accounts}
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}
@@ -561,6 +567,7 @@ def compute_dashboard_insights(
         statements=statements,
         transactions=transactions,
         as_of=as_of_date,
+        savings_goal_cents=active_goal_contributions_cents(goals),
     )
 
     balances: list[AccountBalance] = []

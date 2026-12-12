@@ -1,0 +1,185 @@
+"""`/api/v1` planning routes: goals, forecast, calendar, alerts, alert rules (Wave 1.5-1.7)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from paydar.api.http import create_app
+from paydar.crypto.envelope import KdfParams
+from paydar.store.repos import NewAccount, NewIngestionLog, NewStatement, Repos
+from paydar.store.vault import Vault
+from paydar_contracts.folder import PaydarPaths
+
+_PASS = "planning-api-passphrase"  # noqa: S105 - test fixture
+
+
+def _unlocked_client(tmp_path: Path) -> tuple[TestClient, PaydarPaths]:
+    paths = PaydarPaths(tmp_path / "home")
+    paths.ensure_layout()
+    client = TestClient(create_app(paths, kdf=KdfParams.TEST), base_url="http://127.0.0.1")
+    assert client.post("/api/v1/init", json={"passphrase": _PASS}).status_code == 200
+    assert client.post("/api/v1/unlock", json={"passphrase": _PASS}).status_code == 200
+    return client, paths
+
+
+def test_planning_routes_require_unlock(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    client.post("/api/v1/lock")
+    for path in (
+        "/api/v1/goals",
+        "/api/v1/forecast",
+        "/api/v1/alerts",
+        "/api/v1/calendar?month=2026-12",
+    ):
+        assert client.get(path).status_code == 423
+
+
+def test_goals_crud_archive_and_contributions(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    created = client.post(
+        "/api/v1/goals",
+        json={
+            "name": "Trip",
+            "kind": "sinking_fund",
+            "target_cents": 200_000,
+            "target_date": "2030-01-01",
+            "monthly_contribution_cents": 5_000,
+        },
+    )
+    assert created.status_code == 200, created.text
+    goal = created.json()
+    goal_id = goal["goal_id"]
+    assert goal["current_cents"] == 0
+    assert goal["source"] == "contributions"
+
+    contrib = client.post(
+        f"/api/v1/goals/{goal_id}/contributions", json={"month": "2026-11", "amount_cents": 25_000}
+    )
+    assert contrib.status_code == 200, contrib.text
+    assert client.get(f"/api/v1/goals/{goal_id}/contributions").json()["items"] == [
+        {"goal_id": goal_id, "month": "2026-11", "amount_cents": 25_000}
+    ]
+    assert client.get(f"/api/v1/goals/{goal_id}").json()["current_cents"] == 25_000
+
+    updated = client.put(
+        f"/api/v1/goals/{goal_id}",
+        json={"name": "Big trip", "kind": "sinking_fund", "target_cents": 300_000},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Big trip"
+
+    assert [g["goal_id"] for g in client.get("/api/v1/goals").json()["items"]] == [goal_id]
+    assert client.post(f"/api/v1/goals/{goal_id}/archive").status_code == 200
+    assert client.get("/api/v1/goals").json()["items"] == []
+    archived = client.get("/api/v1/goals?include_archived=true").json()["items"]
+    assert archived[0]["archived"] is True
+
+
+def test_goal_validation_and_missing(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    bad_kind = {"name": "x", "kind": "lottery", "target_cents": 1}
+    assert client.post("/api/v1/goals", json=bad_kind).status_code == 422
+    zero = {"name": "x", "kind": "savings", "target_cents": 0}
+    assert client.post("/api/v1/goals", json=zero).status_code == 422
+    bad_link = {"name": "x", "kind": "savings", "target_cents": 1, "linked_account_id": "nope"}
+    assert client.post("/api/v1/goals", json=bad_link).status_code == 400
+    assert client.get("/api/v1/goals/nope").status_code == 404
+    assert client.post("/api/v1/goals/nope/archive").status_code == 404
+    bad_month = {"month": "2026-13", "amount_cents": 1}
+    assert client.post("/api/v1/goals/nope/contributions", json=bad_month).status_code == 422
+
+
+def test_forecast_and_calendar_shapes(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    for days in (30, 90):
+        resp = client.get(f"/api/v1/forecast?days={days}")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert len(body["daily"]) == days
+        assert set(body) >= {
+            "as_of",
+            "days",
+            "start_balance_cents",
+            "low_balance_threshold_cents",
+            "first_below_threshold",
+            "min_balance_cents",
+            "daily",
+            "events",
+        }
+    assert client.get("/api/v1/forecast?days=45").status_code == 422
+    cal = client.get("/api/v1/calendar?month=2026-12")
+    assert cal.status_code == 200
+    assert cal.json() == {"month": "2026-12", "events": []}
+    assert client.get("/api/v1/calendar?month=2026-1").status_code == 422
+
+
+def test_alert_rules_get_put(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    assert client.get("/api/v1/alert-rules/large_tx").json() == {
+        "kind": "large_tx",
+        "enabled": True,
+        "threshold_cents": 50_000,
+    }
+    put = client.put("/api/v1/alert-rules/large_tx", json={"enabled": False, "threshold_cents": 1})
+    assert put.status_code == 200
+    assert client.get("/api/v1/alert-rules/large_tx").json()["enabled"] is False
+    assert client.get("/api/v1/alert-rules/bogus").status_code == 404
+
+
+def test_unlock_refreshes_alerts_and_read_dismiss(tmp_path: Path) -> None:
+    client, paths = _unlocked_client(tmp_path)
+    client.post("/api/v1/lock")
+
+    vault = Vault.open(paths)
+    vault.unlock(_PASS)
+    with vault.write() as conn:
+        repos = Repos(conn)
+        acct = repos.create_account(
+            NewAccount(
+                display_label="Old",
+                institution_key="chase",
+                account_class="asset",
+                account_type="checking",
+                last4="7777",
+            )
+        )
+        repos.upsert_ingestion_log(
+            NewIngestionLog(
+                file_sha256="c" * 64,
+                source_name_hint="old.ofx",
+                file_format="ofx",
+                parser_id="ofx_v1",
+                status="imported",
+                lifecycle="imported",
+            )
+        )
+        repos.create_statement(
+            NewStatement(
+                account_id=acct.account_id,
+                file_sha256="c" * 64,
+                period_start="2020-01-01",
+                period_end="2020-01-31",
+                closing_balance_cents=100,
+            )
+        )
+    vault.lock()
+
+    assert client.post("/api/v1/unlock", json={"passphrase": _PASS}).status_code == 200
+    items = client.get("/api/v1/alerts").json()["items"]
+    assert [(a["kind"], a["ref_id"]) for a in items] == [("statement_due", acct.account_id)]
+    assert "7777" in items[0]["message"]
+    alert_id = items[0]["alert_id"]
+
+    assert client.post(f"/api/v1/alerts/{alert_id}/read").status_code == 200
+    assert client.get("/api/v1/alerts").json()["items"] == []
+    assert client.post(f"/api/v1/alerts/{alert_id}/dismiss").status_code == 200
+    assert client.post(f"/api/v1/alerts/{alert_id}/dismiss").status_code == 404
+    assert client.post("/api/v1/alerts/nope/read").status_code == 404
+
+
+def test_inbox_scan_refreshes_alerts(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    resp = client.post("/api/v1/inbox/scan", json={})
+    assert resp.status_code == 200, resp.text
+    assert client.get("/api/v1/alerts").status_code == 200

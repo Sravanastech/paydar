@@ -8,6 +8,7 @@ import dataclasses
 import os
 import secrets
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,11 +34,13 @@ from paydar.advisor.transactions import (
     query_transactions,
     update_transaction,
 )
+from paydar.api.routes_planning import build_planning_router
 from paydar.categorize.rules import apply_correction_and_learn, reapply_categorization
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
 from paydar.crypto.throttle import UnlockThrottled
 from paydar.ingest.absorb import scan_and_import_inbox
+from paydar.insights.alerts import refresh_alerts
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
@@ -351,6 +354,7 @@ def create_app(  # noqa: PLR0915
                 detail="Too many failed unlock attempts",
                 headers={"Retry-After": str(exc.retry_after_seconds)},
             ) from exc
+        refresh_alerts(vault, datetime.now(UTC).date())
         return {"unlocked": True, "report": report.model_dump()}
 
     @api.post("/lock")
@@ -622,6 +626,7 @@ def create_app(  # noqa: PLR0915
             )
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        refresh_alerts(vault, datetime.now(UTC).date())
 
         return {
             "files_processed": len(outcomes),
@@ -1067,6 +1072,7 @@ def create_app(  # noqa: PLR0915
         }
 
     # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.
+    api.include_router(build_planning_router(state.require_unlocked))
     app.include_router(api, prefix="/api/v1")
     app.include_router(api, prefix="/api", include_in_schema=False)
     return app
