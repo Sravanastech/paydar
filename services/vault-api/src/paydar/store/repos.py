@@ -103,6 +103,7 @@ class StatementRow:
     recon_computed_cents: int | None
     recon_delta_cents: int | None
     created_at: str
+    holder_names_raw: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +120,7 @@ class NewStatement:
     recon_expected_cents: int | None = None
     recon_computed_cents: int | None = None
     recon_delta_cents: int | None = None
+    holder_names_raw: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +284,16 @@ class AccountHolderRow:
 
 
 @dataclass(frozen=True, slots=True)
+class HolderReviewRow:
+    statement_id: str
+    file_sha256: str
+    account_id: str
+    holder_names_raw: str
+    parsed_statement_json: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class TagRow:
     tag_id: str
     name: str
@@ -442,6 +454,9 @@ def _row_to_statement(row: sqlite3.Row) -> StatementRow:
             int(row["recon_delta_cents"]) if row["recon_delta_cents"] is not None else None
         ),
         created_at=str(row["created_at"]),
+        holder_names_raw=(
+            str(row["holder_names_raw"]) if row["holder_names_raw"] is not None else None
+        ),
     )
 
 
@@ -513,6 +528,17 @@ def _row_to_payroll_profile(row: sqlite3.Row) -> PayrollProfileRow:
 
 def _opt_str(value: object) -> str | None:
     return str(value) if value is not None else None
+
+
+def _row_to_holder_review(row: sqlite3.Row) -> HolderReviewRow:
+    return HolderReviewRow(
+        statement_id=str(row["statement_id"]),
+        file_sha256=str(row["file_sha256"]),
+        account_id=str(row["account_id"]),
+        holder_names_raw=str(row["holder_names_raw"]),
+        parsed_statement_json=str(row["parsed_statement_json"]),
+        created_at=str(row["created_at"]),
+    )
 
 
 def _row_to_person(row: sqlite3.Row) -> PersonRow:
@@ -815,8 +841,8 @@ class Repos:
                 statement_id, account_id, file_sha256, period_start, period_end,
                 opening_balance_cents, closing_balance_cents, balance_source,
                 recon_status, recon_expected_cents, recon_computed_cents,
-                recon_delta_cents, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                recon_delta_cents, created_at, holder_names_raw
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 statement_id,
@@ -832,6 +858,7 @@ class Repos:
                 stmt.recon_computed_cents,
                 stmt.recon_delta_cents,
                 created_at,
+                stmt.holder_names_raw,
             ),
         )
         created = self.get_statement(statement_id)
@@ -1328,6 +1355,63 @@ class Repos:
             )
             for r in rows
         ]
+
+    def list_person_aliases(self) -> list[str]:
+        rows = self._conn.execute("SELECT alias_norm FROM person_aliases ORDER BY alias_norm")
+        return [str(r["alias_norm"]) for r in rows.fetchall()]
+
+    # -- Holder review (statements parked until an unknown holder is named) --
+
+    def create_holder_review(
+        self,
+        *,
+        file_sha256: str,
+        account_id: str,
+        holder_names_raw: str,
+        parsed_statement_json: str,
+        statement_id: str | None = None,
+    ) -> HolderReviewRow:
+        review_id = statement_id or new_ulid(self._clock)
+        self._conn.execute(
+            """
+            INSERT INTO holder_review (
+                statement_id, file_sha256, account_id, holder_names_raw,
+                parsed_statement_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                review_id,
+                file_sha256,
+                account_id,
+                holder_names_raw,
+                parsed_statement_json,
+                utc_ts(self._clock.now()),
+            ),
+        )
+        created = self.get_holder_review(review_id)
+        assert created is not None  # noqa: S101
+        return created
+
+    def get_holder_review(self, statement_id: str) -> HolderReviewRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM holder_review WHERE statement_id = ?", (statement_id,)
+        ).fetchone()
+        return _row_to_holder_review(row) if row is not None else None
+
+    def list_holder_reviews(self, *, file_sha256: str | None = None) -> list[HolderReviewRow]:
+        sql = "SELECT * FROM holder_review"
+        params: tuple[str, ...] = ()
+        if file_sha256 is not None:
+            sql += " WHERE file_sha256 = ?"
+            params = (file_sha256,)
+        rows = self._conn.execute(sql + " ORDER BY created_at, statement_id", params).fetchall()
+        return [_row_to_holder_review(r) for r in rows]
+
+    def delete_holder_review(self, statement_id: str) -> bool:
+        cursor = self._conn.execute(
+            "DELETE FROM holder_review WHERE statement_id = ?", (statement_id,)
+        )
+        return cursor.rowcount > 0
 
     # -- Tags --
 

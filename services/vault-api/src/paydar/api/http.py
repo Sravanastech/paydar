@@ -35,6 +35,7 @@ from paydar.advisor.transactions import (
     update_transaction,
 )
 from paydar.api.routes_money import build_money_router
+from paydar.api.routes_people import build_people_router
 from paydar.api.routes_planning import build_planning_router
 from paydar.categorize.rules import apply_correction_and_learn, reapply_categorization
 from paydar.crypto.envelope import InvalidPassphrase, KdfParams
@@ -1073,8 +1074,9 @@ def create_app(  # noqa: PLR0915
         }
 
     api.include_router(build_money_router(state.require_unlocked))
-    # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.
+    api.include_router(build_people_router(state.require_unlocked))
     api.include_router(build_planning_router(state.require_unlocked))
+    # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.
     app.include_router(api, prefix="/api/v1")
     app.include_router(api, prefix="/api", include_in_schema=False)
     return app

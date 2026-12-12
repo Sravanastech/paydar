@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from paydar.advisor.engine import compute_financial_health
 from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
+from paydar.store.people import excluded_account_ids, holder_name_terms
 from paydar.store.repos import Repos
 from paydar.store.vault import Vault
 
@@ -245,9 +246,15 @@ def build_outbound_payload(
 
     with vault.read() as conn:
         repos = Repos(conn)
-        accounts = repos.list_accounts(active_only=True)
+        excluded = excluded_account_ids(repos)
+        # Transactions of excluded accounts drop out below: their account is not in accounts_by_id.
+        accounts = [
+            a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
+        ]
         statements = repos.list_statements()
         transactions = repos.list_transactions()
+        # Holder names are PII: any of them in the payload (e.g. in the question) fails the check.
+        holder_terms = holder_name_terms(repos)
 
     accounts_by_id = {a.account_id: a for a in accounts}
     recon_by_statement = {s.statement_id: s.recon_status for s in statements}
@@ -311,5 +318,5 @@ def build_outbound_payload(
         categories=tuple(buckets),
         question=question,
     )
-    leak_result = verify_no_leaks(payload, blocklist_terms=blocklist_terms)
+    leak_result = verify_no_leaks(payload, blocklist_terms=(*blocklist_terms, *holder_terms))
     return payload, leak_result

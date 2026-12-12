@@ -17,6 +17,7 @@ from paydar.ledger.models import (
     TransferStatus,
     TxStatus,
 )
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import AccountRow, PayrollProfileRow, Repos, TransactionRow
 from paydar.store.vault import Vault
 
@@ -424,10 +425,13 @@ def compute_financial_health(vault: Vault) -> FinancialHealthReport:
     """Compute a deterministic, integer-cent financial health report from an unlocked vault."""
     with vault.read() as conn:
         repos = Repos(conn)
-        accounts = repos.list_accounts(active_only=True)
+        excluded = excluded_account_ids(repos)
+        accounts = [
+            a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
+        ]
         categories = repos.list_categories(active_only=False)
-        statements = repos.list_statements()
-        transactions = repos.list_transactions()
+        statements = [s for s in repos.list_statements() if s.account_id not in excluded]
+        transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
         payroll_profile = repos.get_payroll_profile()
 
     accounts_by_id = {a.account_id: a for a in accounts}
