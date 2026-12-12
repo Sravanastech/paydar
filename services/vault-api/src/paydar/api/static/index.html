@@ -133,6 +133,12 @@
           <button type="button" class="nav-tab" data-tab="transactions">
             Transactions
           </button>
+          <button type="button" class="nav-tab" data-tab="budgets">
+            Budgets
+          </button>
+          <button type="button" class="nav-tab" data-tab="goals">
+            Goals
+          </button>
           <button type="button" class="nav-tab" data-tab="accounts">
             Accounts &amp; Inbox
             <span id="nav-inbox-badge" class="nav-badge nav-badge-subtle" hidden>0</span>
@@ -146,6 +152,31 @@
           <button id="btn-quick-scan" type="button" class="btn btn-ghost btn-sm" title="Scan Inbox in safe retain mode">
             Scan Inbox
           </button>
+          <div class="alerts-wrap">
+            <button
+              id="btn-alerts"
+              type="button"
+              class="btn btn-ghost btn-sm icon-btn"
+              aria-label="Alerts, none unread"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="alerts-panel"
+              title="Alerts"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+              <span id="alerts-count" class="nav-badge alerts-count" aria-hidden="true" hidden>0</span>
+            </button>
+            <div id="alerts-panel" class="alerts-panel" role="region" aria-label="Alerts" hidden>
+              <div class="alerts-panel-header">
+                <h2 class="panel-title">Alerts</h2>
+                <button id="btn-alerts-read-all" type="button" class="link-btn" hidden>Mark all read</button>
+              </div>
+              <div id="alerts-list" class="alerts-list"></div>
+            </div>
+          </div>
           <button id="btn-privacy-toggle" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" title="Toggle Privacy Blur (Shortcut: P)">
             <span>Privacy</span>
             <kbd class="kbd-hint">P</kbd>
@@ -202,6 +233,38 @@
               <div class="eq-item">
                 <span class="eq-label">Upcoming Bills</span>
                 <span id="hero-bills" class="eq-value money">&mdash;</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cash Forecast Strip -->
+          <div class="card panel-card forecast-card">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Cash Forecast</h2>
+                <span id="forecast-subtitle" class="mono-subtle">Projected liquid balance from recurring bills and paydays</span>
+              </div>
+              <div class="seg-toggle" role="group" aria-label="Forecast horizon">
+                <button type="button" class="seg-btn is-active" data-forecast-days="30" aria-pressed="true">30d</button>
+                <button type="button" class="seg-btn" data-forecast-days="90" aria-pressed="false">90d</button>
+              </div>
+            </div>
+            <div id="forecast-status" class="view-status" hidden></div>
+            <div id="forecast-body" class="forecast-body" hidden>
+              <div class="forecast-stats">
+                <div class="forecast-stat">
+                  <span class="eq-label">Lowest Projected Balance</span>
+                  <span id="forecast-min" class="forecast-figure money">&mdash;</span>
+                </div>
+                <div class="forecast-stat">
+                  <span class="eq-label">Low-Balance Warning</span>
+                  <span id="forecast-below" class="forecast-figure">&mdash;</span>
+                  <span id="forecast-threshold" class="mono-subtle money"></span>
+                </div>
+              </div>
+              <div class="forecast-upcoming">
+                <span class="eq-label">Next Bills &amp; Paydays</span>
+                <ul id="forecast-events" class="forecast-events"></ul>
               </div>
             </div>
           </div>
@@ -279,6 +342,17 @@
                 <span><kbd class="kbd-hint">Enter</kbd> Save</span>
               </div>
             </div>
+          </div>
+
+          <div id="holder-review-section" class="stack-sm" hidden>
+            <div class="panel-header holder-review-header">
+              <div>
+                <h2 class="panel-title">Who is this?</h2>
+                <p class="section-subtitle">These statements name account holders Paydar has not met yet. Map each name to a person to finish importing.</p>
+              </div>
+            </div>
+            <div id="holder-review-status" class="view-status" hidden></div>
+            <div id="holder-review-list" class="review-list"></div>
           </div>
 
           <div id="review-empty" class="card empty-state-card" hidden>
@@ -360,7 +434,7 @@
                   <tr>
                     <th>Date</th>
                     <th>Account</th>
-                    <th>Merchant / Note</th>
+                    <th>Merchant / Note / Tags</th>
                     <th>Category</th>
                     <th>Reimb.</th>
                     <th class="col-right">Amount</th>
@@ -371,6 +445,118 @@
               </table>
             </div>
           </div>
+        </section>
+
+        <!-- TAB: BUDGETS -->
+        <section id="tab-budgets" class="tab-panel" hidden aria-label="Budgets">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Budgets</h1>
+              <p class="section-subtitle">Assign money to categories each month and watch what is left.</p>
+            </div>
+            <div class="cockpit-controls">
+              <div class="month-picker" role="group" aria-label="Budget month">
+                <button id="btn-budget-prev" type="button" class="btn btn-ghost btn-sm icon-btn" aria-label="Previous month">&lsaquo;</button>
+                <span id="budget-month-label" class="month-label" aria-live="polite">&mdash;</span>
+                <button id="btn-budget-next" type="button" class="btn btn-ghost btn-sm icon-btn" aria-label="Next month">&rsaquo;</button>
+              </div>
+              <div class="seg-toggle" role="group" aria-label="Budget mode">
+                <button type="button" class="seg-btn" data-budget-mode="category" aria-pressed="false">Category</button>
+                <button type="button" class="seg-btn" data-budget-mode="zero_based" aria-pressed="false">Zero-based</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="budget-rta-card" class="card hero-card rta-card" hidden>
+            <div class="hero-top">
+              <span class="eyebrow">Ready to Assign</span>
+              <span id="budget-rta-sub" class="mono-subtle money"></span>
+            </div>
+            <div id="budget-rta" class="hero-figure money">&mdash;</div>
+          </div>
+
+          <div class="card panel-card">
+            <div class="panel-header">
+              <h2 class="panel-title">Category Budgets</h2>
+              <span id="budget-summary" class="mono-subtle money"></span>
+            </div>
+            <div id="budget-status" class="view-status" hidden></div>
+            <div id="budget-list" class="budget-list"></div>
+            <form id="form-budget-assign" class="budget-add-form" novalidate>
+              <div class="field">
+                <label for="budget-add-category">Add a category</label>
+                <select id="budget-add-category"></select>
+              </div>
+              <div class="field">
+                <label for="budget-add-amount">Assigned ($)</label>
+                <input id="budget-add-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00">
+              </div>
+              <button id="btn-budget-add" type="submit" class="btn btn-primary btn-sm">Assign</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- TAB: GOALS -->
+        <section id="tab-goals" class="tab-panel" hidden aria-label="Goals">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Goals</h1>
+              <p class="section-subtitle">Savings targets, sinking funds, and debt payoff plans with on-track projections.</p>
+            </div>
+            <div class="cockpit-controls">
+              <label class="checkbox-label" for="goals-show-archived">
+                <input id="goals-show-archived" type="checkbox">
+                Show archived
+              </label>
+              <button id="btn-goal-new" type="button" class="btn btn-primary btn-sm" aria-controls="goal-form-card" aria-expanded="false">New Goal</button>
+            </div>
+          </div>
+
+          <div id="goal-form-card" class="card panel-card" hidden>
+            <div class="panel-header">
+              <h2 id="goal-form-title" class="panel-title">New Goal</h2>
+            </div>
+            <form id="form-goal" class="stack-sm" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="goal-name">Name</label>
+                  <input id="goal-name" type="text" maxlength="120" autocomplete="off" required>
+                </div>
+                <div class="field">
+                  <label for="goal-kind">Kind</label>
+                  <select id="goal-kind">
+                    <option value="savings">Savings</option>
+                    <option value="sinking_fund">Sinking Fund</option>
+                    <option value="debt_payoff">Debt Payoff</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="goal-target">Target ($)</label>
+                  <input id="goal-target" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" required>
+                </div>
+                <div class="field">
+                  <label for="goal-date">Target date (optional)</label>
+                  <input id="goal-date" type="date">
+                </div>
+                <div class="field">
+                  <label for="goal-monthly">Monthly contribution ($)</label>
+                  <input id="goal-monthly" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00">
+                </div>
+                <div class="field">
+                  <label for="goal-account">Linked account (optional)</label>
+                  <select id="goal-account"></select>
+                </div>
+              </div>
+              <div id="goal-form-error" class="alert alert-rose" role="alert" hidden></div>
+              <div class="form-actions">
+                <button id="btn-goal-save" type="submit" class="btn btn-primary btn-sm">Save Goal</button>
+                <button id="btn-goal-cancel" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="goals-status" class="view-status" hidden></div>
+          <div id="goals-list" class="goals-list"></div>
         </section>
 
         <!-- TAB 4: ACCOUNTS & INBOX -->
