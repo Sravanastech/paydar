@@ -628,6 +628,8 @@ def create_app(  # noqa: PLR0915
             )
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        # Import stores rows uncategorized; apply rules now so the owner never has to.
+        reapply_categorization(vault)
         refresh_alerts(vault, datetime.now(UTC).date())
 
         return {

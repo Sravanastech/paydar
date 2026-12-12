@@ -11,7 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from paydar.advisor.planner import compute_subscriptions_audit, get_budgets_report
+from paydar.advisor.budgets import compute_budget_month
+from paydar.advisor.planner import compute_subscriptions_audit
 from paydar.insights.forecast import compute_forecast, is_internal_transfer
 from paydar.insights.goals import list_goal_progress
 from paydar.insights.safe_to_spend import _latest_statement_by_account
@@ -105,9 +106,10 @@ def generate_alert_candidates(vault: Vault, *, today: date) -> list[NewAlert]:  
     out: list[NewAlert] = []
 
     if "budget_exceeded" in enabled:
-        for row in get_budgets_report(vault, period=period):
-            if row["status"] == "exceeded":
-                out.append(_alert("budget_exceeded", "warn", str(row["category_id"]), period))
+        # Same numbers as the Budgets tab: assigned + rollover carry - spent (splits included).
+        for line in compute_budget_month(vault, period).categories:
+            if line.assigned_cents > 0 and line.available_cents < 0:
+                out.append(_alert("budget_exceeded", "warn", line.category_id, period))
 
     if "statement_due" in enabled:
         latest = _latest_statement_by_account(statements)

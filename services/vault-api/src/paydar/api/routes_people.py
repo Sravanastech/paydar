@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from paydar_contracts.parse import ParsedStatement
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from paydar.categorize.rules import reapply_categorization
 from paydar.crypto.lockstate import VaultLocked
 from paydar.ingest.holders import normalize_holder_name
 from paydar.ingest.importer import resume_holder_review_in
@@ -203,6 +204,8 @@ def build_people_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  # 
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Holder names still unresolved") from exc
 
+        # Resumed rows arrive uncategorized, like a fresh import: apply rules now.
+        reapply_categorization(vault)
         return {
             "statement_id": statement_id,
             "status": outcome.status,

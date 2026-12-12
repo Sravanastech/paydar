@@ -17,8 +17,16 @@ from paydar.ledger.models import (
     TxStatus,
 )
 from paydar.ledger.money import user_cents
+from paydar.ledger.splits import SplitLine
 from paydar.store.people import excluded_account_ids
-from paydar.store.repos import AccountRow, GoalRow, Repos, StatementRow, TransactionRow
+from paydar.store.repos import (
+    AccountRow,
+    GoalRow,
+    Repos,
+    StatementRow,
+    TransactionRow,
+    TransactionSplitRow,
+)
 from paydar.store.vault import Vault
 
 _LIQUID_ACCOUNT_TYPES = frozenset({"checking", "savings", "cash"})
@@ -545,6 +553,23 @@ def _compute_cashflow_breakdown(
     )
 
 
+def split_lines_by_tx(
+    splits: Sequence[TransactionSplitRow], group_by_category: Mapping[str, str]
+) -> dict[str, list[SplitLine]]:
+    """Group stored splits per transaction as ledger SplitLines (so every aggregate honours splits)."""
+    out: dict[str, list[SplitLine]] = {}
+    for s in splits:
+        out.setdefault(s.tx_id, []).append(
+            SplitLine(
+                split_id=s.split_id,
+                category_id=s.category_id,
+                group_key=group_by_category.get(s.category_id, "unassigned"),
+                amount_cents=s.amount_cents,
+            )
+        )
+    return out
+
+
 def compute_dashboard_insights(
     vault: Vault,
     *,
@@ -562,6 +587,7 @@ def compute_dashboard_insights(
         statements = [s for s in repos.list_statements() if s.account_id not in excluded]
         transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
         goals = repos.list_goals()
+        split_rows = repos.list_all_transaction_splits()
 
     accounts_by_id = {a.account_id: a for a in accounts}
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}
@@ -619,13 +645,15 @@ def compute_dashboard_insights(
             group_by_category,
             recon_by_statement,
         )
-        cashflow = summarise(effective_lines, start=period_start, end=period_end)
+        splits = split_lines_by_tx(split_rows, group_by_category)
+        cashflow = summarise(effective_lines, start=period_start, end=period_end, splits=splits)
         if not cashflow.by_category and cashflow.untrusted_line_count > 0:
             cashflow = summarise(
                 effective_lines,
                 start=period_start,
                 end=period_end,
                 include_untrusted=True,
+                splits=splits,
             )
         income_cents = cashflow.income_cents
         net_spend_cents = cashflow.net_spend_cents

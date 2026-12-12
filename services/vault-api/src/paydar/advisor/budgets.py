@@ -9,9 +9,14 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from paydar.insights.safe_to_spend import _build_effective_lines, compute_budget_progress
+from paydar.insights.safe_to_spend import (
+    _build_effective_lines,
+    compute_budget_progress,
+    split_lines_by_tx,
+)
 from paydar.ledger.cashflow import summarise
-from paydar.ledger.splits import SplitLine, validate_splits
+from paydar.ledger.splits import validate_splits
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import NewTransactionSplit, Repos, TransactionSplitRow
 from paydar.store.vault import Vault
 
@@ -206,8 +211,10 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
         mode = _read_mode(repos)
         accounts = {a.account_id: a for a in repos.list_accounts(active_only=False)}
         categories = repos.list_categories(active_only=False)
-        statements = repos.list_statements()
-        transactions = repos.list_transactions()
+        excluded = excluded_account_ids(repos)
+        statements = [st for st in repos.list_statements() if st.account_id not in excluded]
+        transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
+        split_rows = repos.list_all_transaction_splits()
         budget_rows = conn.execute(
             "SELECT category_id, limit_cents, rollover FROM category_budgets WHERE period_kind = ?",
             (_PERIOD_MONTH,),
@@ -215,10 +222,6 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
         month_rows = conn.execute(
             "SELECT category_id, month, assigned_cents FROM budget_months WHERE month <= ?",
             (month,),
-        ).fetchall()
-        split_rows = conn.execute(
-            "SELECT split_id, tx_id, category_id, amount_cents FROM transaction_splits "
-            "ORDER BY split_id"
         ).fetchall()
 
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}
@@ -228,17 +231,7 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
     assigned_rows = {
         (str(r["category_id"]), str(r["month"])): int(r["assigned_cents"]) for r in month_rows
     }
-    splits: dict[str, list[SplitLine]] = {}
-    for r in split_rows:
-        cat_id = str(r["category_id"])
-        splits.setdefault(str(r["tx_id"]), []).append(
-            SplitLine(
-                split_id=str(r["split_id"]),
-                category_id=cat_id,
-                group_key=group_by_category.get(cat_id, "unassigned"),
-                amount_cents=int(r["amount_cents"]),
-            )
-        )
+    splits = split_lines_by_tx(split_rows, group_by_category)
     lines = _build_effective_lines(
         transactions,
         accounts,

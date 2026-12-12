@@ -242,3 +242,74 @@ def test_transfers_never_count_as_budget_spend(tmp_path: Path) -> None:
     view = compute_budget_month(vault, "2026-11")
     assert _row(view, "internal_transfer")[2] == 0
     assert _row(view, "groceries")[2] == 0
+
+
+# --- Wave 1 integration: splits/people reach every aggregate; alerts use the month view ---
+
+
+def _split_costco(vault: Vault) -> None:
+    _tx(vault, "costco", "2026-11-04", -12_000, "shopping_lifestyle")
+    set_transaction_splits(
+        vault,
+        "costco",
+        [
+            NewTransactionSplit(category_id="groceries", amount_cents=-9_000),
+            NewTransactionSplit(category_id="restaurants_dining", amount_cents=-3_000),
+        ],
+    )
+
+
+def test_dashboard_cashflow_uses_split_categories(tmp_path: Path) -> None:
+    from paydar.insights.safe_to_spend import compute_dashboard_insights  # noqa: PLC0415
+
+    vault = _vault(tmp_path)
+    _split_costco(vault)
+    report = compute_dashboard_insights(vault, period="2026-11")
+    spend = {c.category_id: c.net_spend_cents for c in report.by_category}
+    assert spend.get("groceries") == 9_000
+    assert spend.get("restaurants_dining") == 3_000
+    assert "shopping_lifestyle" not in spend
+
+
+def test_budgets_report_uses_split_categories(tmp_path: Path) -> None:
+    from paydar.advisor.planner import get_budgets_report  # noqa: PLC0415
+
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 50_000)
+    _split_costco(vault)
+    rows = {r["category_id"]: r for r in get_budgets_report(vault, period="2026-11")}
+    assert rows["groceries"]["spent_cents"] == 9_000
+
+
+def test_budget_exceeded_alert_respects_rollover_carry(tmp_path: Path) -> None:
+    from datetime import date  # noqa: PLC0415
+
+    from paydar.advisor.budgets import set_budget_rollover  # noqa: PLC0415
+    from paydar.insights.alerts import generate_alert_candidates  # noqa: PLC0415
+
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 10_000)
+    set_budget_rollover(vault, "groceries", rollover=True)
+    _tx(vault, "oct_small", "2026-10-03", -1_000, "groceries")  # carry 9_000 into November
+    _tx(vault, "nov_big", "2026-11-05", -15_000, "groceries")  # available = 10_000 + 9_000 - 15_000
+    kinds = {(a.kind, a.ref_id) for a in generate_alert_candidates(vault, today=date(2026, 11, 20))}
+    assert ("budget_exceeded", "groceries") not in kinds
+
+    _tx(vault, "nov_more", "2026-11-06", -5_000, "groceries")  # now available is -1_000
+    kinds = {(a.kind, a.ref_id) for a in generate_alert_candidates(vault, today=date(2026, 11, 20))}
+    assert ("budget_exceeded", "groceries") in kinds
+
+
+def test_month_view_excludes_people_left_out_of_totals(tmp_path: Path) -> None:
+    from paydar.store.repos import NewPerson  # noqa: PLC0415
+
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 50_000)
+    _tx(vault, "groc", "2026-11-04", -4_000, "groceries")
+    with vault.write() as conn:
+        repos = Repos(conn)
+        other = repos.create_person(
+            NewPerson(display_name="Sample Parent", relationship="parent", include_in_totals=False)
+        )
+        repos.link_account_holder("acct_chk", other.person_id, role="primary")
+    assert _row(compute_budget_month(vault, "2026-11"), "groceries")[2] == 0

@@ -183,3 +183,18 @@ def test_inbox_scan_refreshes_alerts(tmp_path: Path) -> None:
     resp = client.post("/api/v1/inbox/scan", json={})
     assert resp.status_code == 200, resp.text
     assert client.get("/api/v1/alerts").status_code == 200
+
+
+def test_inbox_scan_categorizes_imported_transactions(tmp_path: Path) -> None:
+    import shutil  # noqa: PLC0415
+
+    client, paths = _unlocked_client(tmp_path)
+    fixture = (
+        Path(__file__).resolve().parents[4] / "fixtures/synthetic/synthbank/checking/2026-07.ofx"
+    )
+    shutil.copy(fixture, paths.inbox / fixture.name)
+    assert client.post("/api/v1/inbox/scan", json={}).status_code == 200
+    txs = client.get("/api/v1/transactions").json()
+    rows = txs["items"]
+    assert rows
+    assert any(r["category_id"] != "uncategorized" for r in rows)

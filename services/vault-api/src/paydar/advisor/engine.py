@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Literal
 
-from paydar.insights.safe_to_spend import compute_safe_to_spend
+from paydar.insights.safe_to_spend import compute_safe_to_spend, split_lines_by_tx
 from paydar.ledger.cashflow import summarise
 from paydar.ledger.models import (
     AccountClass,
@@ -17,6 +17,7 @@ from paydar.ledger.models import (
     TransferStatus,
     TxStatus,
 )
+from paydar.ledger.splits import SplitLine
 from paydar.store.people import excluded_account_ids
 from paydar.store.repos import AccountRow, PayrollProfileRow, Repos, TransactionRow
 from paydar.store.vault import Vault
@@ -375,6 +376,7 @@ def _aggregate_latest_month(
     accounts_by_id: Mapping[str, AccountRow],
     group_by_category: Mapping[str, str],
     recon_by_statement: Mapping[str, str],
+    splits: Mapping[str, Sequence[SplitLine]] | None = None,
 ) -> _MonthlyTotals:
     if not transactions:
         return _MonthlyTotals(0, 0, 0, 0, 0, 0, 0)
@@ -389,7 +391,7 @@ def _aggregate_latest_month(
         group_by_category,
         recon_by_statement,
     )
-    cashflow = summarise(effective_lines, start=month_start, end=month_end)
+    cashflow = summarise(effective_lines, start=month_start, end=month_end, splits=splits)
 
     needs_cents = 0
     wants_cents = 0
@@ -433,6 +435,7 @@ def compute_financial_health(vault: Vault) -> FinancialHealthReport:
         statements = [s for s in repos.list_statements() if s.account_id not in excluded]
         transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
         payroll_profile = repos.get_payroll_profile()
+        split_rows = repos.list_all_transaction_splits()
 
     accounts_by_id = {a.account_id: a for a in accounts}
     group_by_category = {c.category_id: (c.group_key or "unassigned") for c in categories}
@@ -458,6 +461,7 @@ def compute_financial_health(vault: Vault) -> FinancialHealthReport:
         accounts_by_id,
         group_by_category,
         recon_by_statement,
+        split_lines_by_tx(split_rows, group_by_category),
     )
 
     needs_pct = _int_pct(totals.needs_cents, totals.income_cents)

@@ -1461,6 +1461,12 @@ class Repos:
         )
         return self.list_transaction_splits(tx_id)
 
+    def list_all_transaction_splits(self) -> list[TransactionSplitRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM transaction_splits ORDER BY tx_id, split_id"
+        ).fetchall()
+        return [_row_to_split(r) for r in rows]
+
     def list_transaction_splits(self, tx_id: str) -> list[TransactionSplitRow]:
         rows = self._conn.execute(
             "SELECT * FROM transaction_splits WHERE tx_id = ? ORDER BY split_id", (tx_id,)
