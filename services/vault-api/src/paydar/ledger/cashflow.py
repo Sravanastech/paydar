@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from typing import Literal
 
@@ -14,19 +14,26 @@ from paydar.ledger.models import (
     TransferStatus,
 )
 from paydar.ledger.money import user_cents
+from paydar.ledger.splits import SplitLine, expand_splits
 
 _P2P_CATEGORY_IDS = frozenset({"p2p_zelle", "p2p_venmo", "p2p_cashapp_paypal", "p2p_reimbursement"})
 
 
-def summarise(
+def summarise(  # noqa: PLR0913
     lines: Iterable[EffectiveLine],
     *,
     start: date,
     end: date,
     bucketing: Literal["tx_date", "post_date"] = "tx_date",
     include_untrusted: bool = False,
+    splits: Mapping[str, Sequence[SplitLine]] | None = None,
 ) -> CashFlowSummary:
-    """Aggregate cash flow in exact integer cents over [start, end]."""
+    """Aggregate cash flow in exact integer cents over [start, end].
+
+    When ``splits`` maps a tx_id to its split lines, those categories replace the parent's.
+    """
+    if splits:
+        lines = expand_splits(lines, splits)
     income_cents = 0
     non_p2p_spend_cents = 0
     p2p_net_cents = 0
