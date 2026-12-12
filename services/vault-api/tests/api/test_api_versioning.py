@@ -125,3 +125,19 @@ def test_serve_disables_access_log(tmp_path: Path, monkeypatch: object) -> None:
     monkeypatch.setattr(uvicorn, "run", lambda *_a, **kw: seen.update(kw))
     assert main(["serve", "--home", str(tmp_path / "h")]) == 0
     assert seen.get("access_log") is False
+
+
+def test_ui_init_min_length_matches_server() -> None:
+    import re  # noqa: PLC0415
+
+    from paydar.api.http import InitBody  # noqa: PLC0415
+
+    js = (VAULT_API_ROOT / "src" / "paydar" / "api" / "static" / "app.js").read_text("utf-8")
+    match = re.search(r"const MIN_INIT_PASSPHRASE_LENGTH = (\d+);", js)
+    assert match is not None
+    server_min = next(
+        m.min_length
+        for m in InitBody.model_fields["passphrase"].metadata
+        if hasattr(m, "min_length")
+    )
+    assert int(match.group(1)) == server_min

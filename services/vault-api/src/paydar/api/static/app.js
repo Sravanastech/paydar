@@ -349,8 +349,12 @@
     }
 
     if (!res.ok) {
+      // FastAPI validation errors (422) carry a list of {msg} objects, not a string.
+      const firstIssue =
+        data && Array.isArray(data.detail) && data.detail[0] && data.detail[0].msg;
       const detail =
         (data && typeof data.detail === "string" && data.detail) ||
+        firstIssue ||
         `Request failed (${res.status})`;
       const error = new Error(detail);
       error.status = res.status;
@@ -2602,6 +2606,9 @@
    * Auth Flows: Init, Unlock, Lock
    * ------------------------------------------------------------------------ */
 
+  // Must match InitBody.passphrase min_length in api/http.py.
+  const MIN_INIT_PASSPHRASE_LENGTH = 12;
+
   async function handleInitSubmit(event) {
     event.preventDefault();
     showAlert(els.initError, "");
@@ -2611,6 +2618,13 @@
 
     if (!passphrase) {
       showAlert(els.initError, "Enter a master passphrase.");
+      return;
+    }
+    if (passphrase.length < MIN_INIT_PASSPHRASE_LENGTH) {
+      showAlert(
+        els.initError,
+        `Use at least ${MIN_INIT_PASSPHRASE_LENGTH} characters. A longer passphrase is much harder to guess.`,
+      );
       return;
     }
     if (passphrase !== confirm) {
