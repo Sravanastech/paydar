@@ -127,6 +127,21 @@ def test_serve_disables_access_log(tmp_path: Path, monkeypatch: object) -> None:
     assert seen.get("access_log") is False
 
 
+def test_serve_prints_home_and_inbox(tmp_path: Path, capsys: object, monkeypatch: object) -> None:
+    import pytest  # noqa: PLC0415
+    import uvicorn  # noqa: PLC0415
+    from paydar.api.cli import main  # noqa: PLC0415
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    assert isinstance(capsys, pytest.CaptureFixture)
+    monkeypatch.setattr(uvicorn, "run", lambda *_a, **_kw: None)
+    home = tmp_path / "h"
+    assert main(["serve", "--home", str(home)]) == 0
+    out = capsys.readouterr().out
+    assert f"Paydar home: {home.resolve()}" in out
+    assert str(home.resolve() / "Inbox") in out
+
+
 def test_ui_init_min_length_matches_server() -> None:
     import re  # noqa: PLC0415
 

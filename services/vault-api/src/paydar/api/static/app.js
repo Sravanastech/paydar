@@ -2510,18 +2510,35 @@
    * Inbox Scanning
    * ------------------------------------------------------------------------ */
 
+  // /inbox/scan returns {files_processed, rows_inserted, outcomes[{status, ...}]}; derive counts here.
+  function summarizeScan(result) {
+    const outcomes = result && Array.isArray(result.outcomes) ? result.outcomes : [];
+    const count = (pred) => outcomes.filter((o) => o && pred(String(o.status || ""))).length;
+    const imported = count((s) => s === "imported");
+    const holderReview = count((s) => s === "holder_review");
+    const pending = count((s) => s === "pending");
+    return {
+      processed: Number(result && result.files_processed) || outcomes.length,
+      rows: Number(result && result.rows_inserted) || 0,
+      imported,
+      holderReview,
+      attention: outcomes.length - imported - holderReview - pending,
+    };
+  }
+
   function renderScanResults(result) {
     els.scanResultsBox.hidden = false;
+    const summary = summarizeScan(result);
     clearNode(els.scanSummaryPills);
     clearNode(els.scanOutcomesList);
 
     els.scanSummaryPills.appendChild(
-      createEl("span", "pill", `Processed: ${result.processed ?? 0}`)
+      createEl("span", "pill", `Processed: ${summary.processed}`)
     );
     els.scanSummaryPills.appendChild(
-      createEl("span", "pill pill-emerald", `Imported: ${result.imported ?? 0}`)
+      createEl("span", "pill pill-emerald", `Imported: ${summary.imported}`)
     );
-    const attn = Number(result.needs_attention ?? 0);
+    const attn = summary.attention;
     els.scanSummaryPills.appendChild(
       createEl("span", attn > 0 ? "pill pill-amber" : "pill pill-muted", `Needs Attention: ${attn}`)
     );
@@ -2579,13 +2596,23 @@
       renderScanResults(result);
       await loadUnlockedData();
 
-      const imported = Number(result.imported || 0);
-      const attn = Number(result.needs_attention || 0);
+      const summary = summarizeScan(result);
+      const imported = summary.imported;
+      const attn = summary.attention;
+      const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+      if (summary.holderReview > 0) {
+        showToast(
+          `${plural(summary.holderReview, "statement")} waiting in Review Queue: confirm who the account holder is.`,
+          "amber"
+        );
+      }
       if (imported > 0) {
         showToast(
-          `Scan complete (${mode}): imported ${imported} file${imported === 1 ? "" : "s"}${attn > 0 ? `, ${attn} need attention` : ""}.`,
+          `Scan complete (${mode}): imported ${plural(imported, "file")} (${plural(summary.rows, "transaction")})${attn > 0 ? `, ${attn} need attention` : ""}.`,
           attn > 0 ? "amber" : "emerald"
         );
+      } else if (summary.holderReview > 0) {
+        // Already reported above.
       } else if (attn > 0) {
         showToast(`Scan complete (${mode}): ${attn} file${attn === 1 ? "" : "s"} moved to Needs Attention.`, "amber");
       } else {

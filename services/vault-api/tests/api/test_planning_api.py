@@ -198,3 +198,25 @@ def test_inbox_scan_categorizes_imported_transactions(tmp_path: Path) -> None:
     rows = txs["items"]
     assert rows
     assert any(r["category_id"] != "uncategorized" for r in rows)
+
+
+def test_scan_response_fields_match_what_the_ui_reads(tmp_path: Path) -> None:
+    """The toast once read result.imported/needs_attention, which the API never returned."""
+    import shutil  # noqa: PLC0415
+
+    client, paths = _unlocked_client(tmp_path)
+    fixture = (
+        Path(__file__).resolve().parents[4] / "fixtures/synthetic/synthbank/checking/2026-07.ofx"
+    )
+    shutil.copy(fixture, paths.inbox / fixture.name)
+    body = client.post("/api/v1/inbox/scan", json={}).json()
+    assert {"files_processed", "rows_inserted", "outcomes"} <= set(body)
+    assert [o["status"] for o in body["outcomes"]] == ["imported"]
+
+    app_js = (Path(__file__).resolve().parents[2] / "src/paydar/api/static/app.js").read_text(
+        "utf-8"
+    )
+    for field in ("files_processed", "rows_inserted", "outcomes"):
+        assert field in app_js
+    for stale in ("result.imported", "result.needs_attention", "result.processed"):
+        assert stale not in app_js

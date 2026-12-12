@@ -236,6 +236,11 @@ def _cmd_serve(paths: PaydarPaths, args: argparse.Namespace) -> int:
         return 2
     profiles_dir = Path(args.profiles_dir).resolve() if args.profiles_dir else _DEFAULT_PROFILES_DIR
     app = create_app(paths, profiles_dir=profiles_dir)
+    # Two entry points (launcher vs venv) once pointed at different homes; always say which one.
+    vault_state = "existing vault" if paths.enc_db_path.exists() else "no vault yet"
+    print(f"Paydar home: {paths.root} ({vault_state})")
+    print(f"Drop statements into: {paths.inbox}")
+    print(f"Open: http://{args.host}:{args.port}")
     # access_log off: request URLs carry search terms and ids that bypass the PII log allowlist.
     uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     return 0
