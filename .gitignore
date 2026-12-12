@@ -49,3 +49,6 @@ test-results/
 
 # Local agent tooling
 .claude-flow/
+
+# Claude Code agent worktrees and local settings
+.claude/
