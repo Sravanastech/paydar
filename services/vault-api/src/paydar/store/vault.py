@@ -19,6 +19,7 @@ from typing import Any
 from paydar_contracts.categories import SEED_CATEGORIES
 from paydar_contracts.clock import Clock, SystemClock, utc_ts
 from paydar_contracts.folder import PaydarPaths
+from paydar_contracts.ids import new_ulid
 from paydar_contracts.parse import UnlockReport
 
 from paydar.crypto.envelope import (
@@ -144,6 +145,18 @@ def _seed_categories(conn: sqlite3.Connection) -> None:
     )
 
 
+def _seed_self_person(conn: sqlite3.Connection, clock: Clock) -> None:
+    """Ensure exactly one ``relationship='self'`` person exists (idempotent)."""
+    existing = conn.execute("SELECT 1 FROM people WHERE relationship = 'self'").fetchone()
+    if existing is not None:
+        return
+    conn.execute(
+        "INSERT INTO people (person_id, display_name, relationship, include_in_totals, created_at)"
+        " VALUES (?, 'Me', 'self', 1, ?)",
+        (new_ulid(clock), utc_ts(clock.now())),
+    )
+
+
 def _compute_audit_hash(
     *,
     prev_hash: str,
@@ -238,6 +251,7 @@ class Vault:
 
             _apply_migrations(conn, clk)
             _seed_categories(conn)
+            _seed_self_person(conn, clk)
             _append_audit_row(
                 conn,
                 clk,
@@ -307,6 +321,7 @@ class Vault:
             integrity_ok = integrity_row is not None and str(integrity_row[0]).lower() == "ok"
             migrations_applied = _apply_migrations(conn, self._clock)
             _seed_categories(conn)
+            _seed_self_person(conn, self._clock)
 
             self._conn = conn
             self._keys.set(dek, vault_id=vault_id)

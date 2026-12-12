@@ -257,6 +257,119 @@ class UpsertPayrollProfile:
     cadence: str = "biweekly"
 
 
+@dataclass(frozen=True, slots=True)
+class PersonRow:
+    person_id: str
+    display_name: str
+    relationship: str
+    include_in_totals: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewPerson:
+    display_name: str
+    relationship: str
+    include_in_totals: bool = True
+    person_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AccountHolderRow:
+    account_id: str
+    person_id: str
+    role: str
+
+
+@dataclass(frozen=True, slots=True)
+class TagRow:
+    tag_id: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionSplitRow:
+    split_id: str
+    tx_id: str
+    category_id: str
+    amount_cents: int
+    note: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NewTransactionSplit:
+    category_id: str
+    amount_cents: int
+    note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetMonthRow:
+    category_id: str
+    month: str
+    assigned_cents: int
+
+
+@dataclass(frozen=True, slots=True)
+class GoalRow:
+    goal_id: str
+    name: str
+    kind: str
+    target_cents: int
+    target_date: str | None
+    linked_account_id: str | None
+    linked_manual_item_id: str | None
+    monthly_contribution_cents: int
+    archived: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewGoal:
+    name: str
+    kind: str
+    target_cents: int
+    target_date: str | None = None
+    linked_account_id: str | None = None
+    linked_manual_item_id: str | None = None
+    monthly_contribution_cents: int = 0
+    goal_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GoalContributionRow:
+    goal_id: str
+    month: str
+    amount_cents: int
+
+
+@dataclass(frozen=True, slots=True)
+class AlertRow:
+    alert_id: str
+    kind: str
+    severity: str
+    ref_id: str | None
+    dedupe_key: str
+    created_at: str
+    read_at: str | None
+    dismissed_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class NewAlert:
+    kind: str
+    severity: str
+    dedupe_key: str
+    ref_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AlertRuleRow:
+    kind: str
+    enabled: bool
+    threshold_cents: int | None
+
+
 def _row_to_category(row: sqlite3.Row) -> CategoryRow:
     return CategoryRow(
         category_id=str(row["category_id"]),
@@ -395,6 +508,58 @@ def _row_to_payroll_profile(row: sqlite3.Row) -> PayrollProfileRow:
         taxes_withheld_cents=int(row["taxes_withheld_cents"]),
         cadence=str(row["cadence"]),
         updated_at=str(row["updated_at"]),
+    )
+
+
+def _opt_str(value: object) -> str | None:
+    return str(value) if value is not None else None
+
+
+def _row_to_person(row: sqlite3.Row) -> PersonRow:
+    return PersonRow(
+        person_id=str(row["person_id"]),
+        display_name=str(row["display_name"]),
+        relationship=str(row["relationship"]),
+        include_in_totals=bool(row["include_in_totals"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_split(row: sqlite3.Row) -> TransactionSplitRow:
+    return TransactionSplitRow(
+        split_id=str(row["split_id"]),
+        tx_id=str(row["tx_id"]),
+        category_id=str(row["category_id"]),
+        amount_cents=int(row["amount_cents"]),
+        note=_opt_str(row["note"]),
+    )
+
+
+def _row_to_goal(row: sqlite3.Row) -> GoalRow:
+    return GoalRow(
+        goal_id=str(row["goal_id"]),
+        name=str(row["name"]),
+        kind=str(row["kind"]),
+        target_cents=int(row["target_cents"]),
+        target_date=_opt_str(row["target_date"]),
+        linked_account_id=_opt_str(row["linked_account_id"]),
+        linked_manual_item_id=_opt_str(row["linked_manual_item_id"]),
+        monthly_contribution_cents=int(row["monthly_contribution_cents"]),
+        archived=bool(row["archived"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_alert(row: sqlite3.Row) -> AlertRow:
+    return AlertRow(
+        alert_id=str(row["alert_id"]),
+        kind=str(row["kind"]),
+        severity=str(row["severity"]),
+        ref_id=_opt_str(row["ref_id"]),
+        dedupe_key=str(row["dedupe_key"]),
+        created_at=str(row["created_at"]),
+        read_at=_opt_str(row["read_at"]),
+        dismissed_at=_opt_str(row["dismissed_at"]),
     )
 
 
@@ -1049,5 +1214,388 @@ class Repos:
             ),
         )
         saved = self.get_payroll_profile()
+        assert saved is not None  # noqa: S101
+        return saved
+
+    # -- People, aliases & account holders --
+
+    def list_people(self) -> list[PersonRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM people ORDER BY relationship = 'self' DESC, display_name ASC, person_id"
+        ).fetchall()
+        return [_row_to_person(r) for r in rows]
+
+    def get_person(self, person_id: str) -> PersonRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM people WHERE person_id = ?", (person_id,)
+        ).fetchone()
+        return _row_to_person(row) if row is not None else None
+
+    def get_self_person(self) -> PersonRow | None:
+        row = self._conn.execute("SELECT * FROM people WHERE relationship = 'self'").fetchone()
+        return _row_to_person(row) if row is not None else None
+
+    def create_person(self, person: NewPerson) -> PersonRow:
+        person_id = person.person_id or new_ulid(self._clock)
+        self._conn.execute(
+            """
+            INSERT INTO people (person_id, display_name, relationship, include_in_totals, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                person_id,
+                person.display_name,
+                person.relationship,
+                1 if person.include_in_totals else 0,
+                utc_ts(self._clock.now()),
+            ),
+        )
+        created = self.get_person(person_id)
+        assert created is not None  # noqa: S101
+        return created
+
+    def update_person(
+        self,
+        person_id: str,
+        *,
+        display_name: str | None = None,
+        relationship: str | None = None,
+        include_in_totals: bool | None = None,
+    ) -> PersonRow | None:
+        current = self.get_person(person_id)
+        if current is None:
+            return None
+        self._conn.execute(
+            """
+            UPDATE people SET display_name = ?, relationship = ?, include_in_totals = ?
+            WHERE person_id = ?
+            """,
+            (
+                display_name if display_name is not None else current.display_name,
+                relationship if relationship is not None else current.relationship,
+                1
+                if (
+                    include_in_totals
+                    if include_in_totals is not None
+                    else current.include_in_totals
+                )
+                else 0,
+                person_id,
+            ),
+        )
+        return self.get_person(person_id)
+
+    def add_person_alias(self, alias_norm: str, person_id: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO person_aliases (alias_norm, person_id) VALUES (?, ?)
+            ON CONFLICT(alias_norm) DO UPDATE SET person_id = excluded.person_id
+            """,
+            (alias_norm, person_id),
+        )
+
+    def find_person_by_alias(self, alias_norm: str) -> PersonRow | None:
+        row = self._conn.execute(
+            """
+            SELECT p.* FROM person_aliases a JOIN people p ON p.person_id = a.person_id
+            WHERE a.alias_norm = ?
+            """,
+            (alias_norm,),
+        ).fetchone()
+        return _row_to_person(row) if row is not None else None
+
+    def link_account_holder(
+        self, account_id: str, person_id: str, *, role: str = "primary"
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO account_holders (account_id, person_id, role) VALUES (?, ?, ?)
+            ON CONFLICT(account_id, person_id) DO UPDATE SET role = excluded.role
+            """,
+            (account_id, person_id, role),
+        )
+
+    def list_account_holders(self, *, account_id: str | None = None) -> list[AccountHolderRow]:
+        sql = "SELECT * FROM account_holders"
+        params: tuple[str, ...] = ()
+        if account_id is not None:
+            sql += " WHERE account_id = ?"
+            params = (account_id,)
+        rows = self._conn.execute(sql + " ORDER BY account_id, person_id", params).fetchall()
+        return [
+            AccountHolderRow(
+                account_id=str(r["account_id"]), person_id=str(r["person_id"]), role=str(r["role"])
+            )
+            for r in rows
+        ]
+
+    # -- Tags --
+
+    def create_tag(self, name: str) -> TagRow:
+        tag_id = new_ulid(self._clock)
+        self._conn.execute("INSERT INTO tags (tag_id, name) VALUES (?, ?)", (tag_id, name))
+        return TagRow(tag_id=tag_id, name=name)
+
+    def list_tags(self) -> list[TagRow]:
+        rows = self._conn.execute("SELECT * FROM tags ORDER BY name ASC").fetchall()
+        return [TagRow(tag_id=str(r["tag_id"]), name=str(r["name"])) for r in rows]
+
+    def tag_transaction(self, tx_id: str, tag_id: str) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO transaction_tags (tx_id, tag_id) VALUES (?, ?)",
+            (tx_id, tag_id),
+        )
+
+    def untag_transaction(self, tx_id: str, tag_id: str) -> bool:
+        cursor = self._conn.execute(
+            "DELETE FROM transaction_tags WHERE tx_id = ? AND tag_id = ?", (tx_id, tag_id)
+        )
+        return cursor.rowcount > 0
+
+    def list_tags_for_transaction(self, tx_id: str) -> list[TagRow]:
+        rows = self._conn.execute(
+            """
+            SELECT t.* FROM transaction_tags tt JOIN tags t ON t.tag_id = tt.tag_id
+            WHERE tt.tx_id = ? ORDER BY t.name ASC
+            """,
+            (tx_id,),
+        ).fetchall()
+        return [TagRow(tag_id=str(r["tag_id"]), name=str(r["name"])) for r in rows]
+
+    # -- Transaction splits --
+
+    def replace_transaction_splits(
+        self, tx_id: str, splits: Sequence[NewTransactionSplit]
+    ) -> list[TransactionSplitRow]:
+        self._conn.execute("DELETE FROM transaction_splits WHERE tx_id = ?", (tx_id,))
+        self._conn.executemany(
+            """
+            INSERT INTO transaction_splits (split_id, tx_id, category_id, amount_cents, note)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [(new_ulid(self._clock), tx_id, s.category_id, s.amount_cents, s.note) for s in splits],
+        )
+        return self.list_transaction_splits(tx_id)
+
+    def list_transaction_splits(self, tx_id: str) -> list[TransactionSplitRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM transaction_splits WHERE tx_id = ? ORDER BY split_id", (tx_id,)
+        ).fetchall()
+        return [_row_to_split(r) for r in rows]
+
+    # -- Budget months & settings --
+
+    def upsert_budget_month(
+        self, category_id: str, month: str, assigned_cents: int
+    ) -> BudgetMonthRow:
+        self._conn.execute(
+            """
+            INSERT INTO budget_months (category_id, month, assigned_cents) VALUES (?, ?, ?)
+            ON CONFLICT(category_id, month) DO UPDATE SET assigned_cents = excluded.assigned_cents
+            """,
+            (category_id, month, assigned_cents),
+        )
+        saved = self.get_budget_month(category_id, month)
+        assert saved is not None  # noqa: S101
+        return saved
+
+    def get_budget_month(self, category_id: str, month: str) -> BudgetMonthRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM budget_months WHERE category_id = ? AND month = ?",
+            (category_id, month),
+        ).fetchone()
+        if row is None:
+            return None
+        return BudgetMonthRow(
+            category_id=str(row["category_id"]),
+            month=str(row["month"]),
+            assigned_cents=int(row["assigned_cents"]),
+        )
+
+    def list_budget_months(self, month: str) -> list[BudgetMonthRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM budget_months WHERE month = ? ORDER BY category_id", (month,)
+        ).fetchall()
+        return [
+            BudgetMonthRow(
+                category_id=str(r["category_id"]),
+                month=str(r["month"]),
+                assigned_cents=int(r["assigned_cents"]),
+            )
+            for r in rows
+        ]
+
+    def get_setting(self, key: str) -> str | None:
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+
+    # -- Goals --
+
+    def create_goal(self, goal: NewGoal) -> GoalRow:
+        goal_id = goal.goal_id or new_ulid(self._clock)
+        self._conn.execute(
+            """
+            INSERT INTO goals (
+                goal_id, name, kind, target_cents, target_date, linked_account_id,
+                linked_manual_item_id, monthly_contribution_cents, archived, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (
+                goal_id,
+                goal.name,
+                goal.kind,
+                goal.target_cents,
+                goal.target_date,
+                goal.linked_account_id,
+                goal.linked_manual_item_id,
+                goal.monthly_contribution_cents,
+                utc_ts(self._clock.now()),
+            ),
+        )
+        created = self.get_goal(goal_id)
+        assert created is not None  # noqa: S101
+        return created
+
+    def get_goal(self, goal_id: str) -> GoalRow | None:
+        row = self._conn.execute("SELECT * FROM goals WHERE goal_id = ?", (goal_id,)).fetchone()
+        return _row_to_goal(row) if row is not None else None
+
+    def list_goals(self, *, include_archived: bool = False) -> list[GoalRow]:
+        sql = "SELECT * FROM goals"
+        if not include_archived:
+            sql += " WHERE archived = 0"
+        rows = self._conn.execute(sql + " ORDER BY created_at ASC, goal_id ASC").fetchall()
+        return [_row_to_goal(r) for r in rows]
+
+    def update_goal(self, goal_id: str, goal: NewGoal) -> GoalRow | None:
+        cursor = self._conn.execute(
+            """
+            UPDATE goals SET
+                name = ?, kind = ?, target_cents = ?, target_date = ?, linked_account_id = ?,
+                linked_manual_item_id = ?, monthly_contribution_cents = ?
+            WHERE goal_id = ?
+            """,
+            (
+                goal.name,
+                goal.kind,
+                goal.target_cents,
+                goal.target_date,
+                goal.linked_account_id,
+                goal.linked_manual_item_id,
+                goal.monthly_contribution_cents,
+                goal_id,
+            ),
+        )
+        return self.get_goal(goal_id) if cursor.rowcount > 0 else None
+
+    def archive_goal(self, goal_id: str) -> bool:
+        cursor = self._conn.execute(
+            "UPDATE goals SET archived = 1 WHERE goal_id = ? AND archived = 0", (goal_id,)
+        )
+        return cursor.rowcount > 0
+
+    def upsert_goal_contribution(self, goal_id: str, month: str, amount_cents: int) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO goal_contributions (goal_id, month, amount_cents) VALUES (?, ?, ?)
+            ON CONFLICT(goal_id, month) DO UPDATE SET amount_cents = excluded.amount_cents
+            """,
+            (goal_id, month, amount_cents),
+        )
+
+    def list_goal_contributions(self, goal_id: str) -> list[GoalContributionRow]:
+        rows = self._conn.execute(
+            "SELECT * FROM goal_contributions WHERE goal_id = ? ORDER BY month ASC", (goal_id,)
+        ).fetchall()
+        return [
+            GoalContributionRow(
+                goal_id=str(r["goal_id"]),
+                month=str(r["month"]),
+                amount_cents=int(r["amount_cents"]),
+            )
+            for r in rows
+        ]
+
+    # -- Alerts & alert rules --
+
+    def insert_alert_if_new(self, alert: NewAlert) -> AlertRow | None:
+        alert_id = new_ulid(self._clock)
+        cursor = self._conn.execute(
+            """
+            INSERT INTO alerts (alert_id, kind, severity, ref_id, dedupe_key, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(dedupe_key) DO NOTHING
+            """,
+            (
+                alert_id,
+                alert.kind,
+                alert.severity,
+                alert.ref_id,
+                alert.dedupe_key,
+                utc_ts(self._clock.now()),
+            ),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = self._conn.execute("SELECT * FROM alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        assert row is not None  # noqa: S101
+        return _row_to_alert(row)
+
+    def list_unread_alerts(self) -> list[AlertRow]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM alerts WHERE read_at IS NULL AND dismissed_at IS NULL
+            ORDER BY created_at DESC, alert_id DESC
+            """
+        ).fetchall()
+        return [_row_to_alert(r) for r in rows]
+
+    def mark_alert_read(self, alert_id: str) -> bool:
+        cursor = self._conn.execute(
+            "UPDATE alerts SET read_at = ? WHERE alert_id = ? AND read_at IS NULL",
+            (utc_ts(self._clock.now()), alert_id),
+        )
+        return cursor.rowcount > 0
+
+    def dismiss_alert(self, alert_id: str) -> bool:
+        cursor = self._conn.execute(
+            "UPDATE alerts SET dismissed_at = ? WHERE alert_id = ? AND dismissed_at IS NULL",
+            (utc_ts(self._clock.now()), alert_id),
+        )
+        return cursor.rowcount > 0
+
+    def get_alert_rule(self, kind: str) -> AlertRuleRow | None:
+        row = self._conn.execute("SELECT * FROM alert_rules WHERE kind = ?", (kind,)).fetchone()
+        if row is None:
+            return None
+        threshold = row["threshold_cents"]
+        return AlertRuleRow(
+            kind=str(row["kind"]),
+            enabled=bool(row["enabled"]),
+            threshold_cents=int(threshold) if threshold is not None else None,
+        )
+
+    def set_alert_rule(
+        self, kind: str, *, enabled: bool, threshold_cents: int | None = None
+    ) -> AlertRuleRow:
+        self._conn.execute(
+            """
+            INSERT INTO alert_rules (kind, enabled, threshold_cents) VALUES (?, ?, ?)
+            ON CONFLICT(kind) DO UPDATE SET
+                enabled = excluded.enabled,
+                threshold_cents = excluded.threshold_cents
+            """,
+            (kind, 1 if enabled else 0, threshold_cents),
+        )
+        saved = self.get_alert_rule(kind)
         assert saved is not None  # noqa: S101
         return saved
