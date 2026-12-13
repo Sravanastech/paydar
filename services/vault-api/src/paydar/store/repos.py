@@ -1200,6 +1200,13 @@ class Repos:
         ).fetchall()
         return [_row_to_manual_balance(r) for r in rows]
 
+    def unlink_goals_from_manual_item(self, item_id: str) -> int:
+        cursor = self._conn.execute(
+            "UPDATE goals SET linked_manual_item_id = NULL WHERE linked_manual_item_id = ?",
+            (item_id,),
+        )
+        return cursor.rowcount
+
     def delete_manual_balance(self, item_id: str) -> bool:
         cursor = self._conn.execute(
             "DELETE FROM manual_balances WHERE item_id = ?",

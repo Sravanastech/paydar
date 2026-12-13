@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ from paydar.store.vault import Vault
 from paydar_contracts.folder import PaydarPaths
 
 _PASS = "budget-passphrase-123!"  # noqa: S105
+_OCT = date(2026, 10, 1)
 
 
 def _vault(tmp_path: Path) -> Vault:
@@ -104,7 +106,7 @@ def _row(view: BudgetMonthView, category_id: str) -> tuple[int, int, int, int]:
 def test_rollover_carries_unspent(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     upsert_budget(vault, "groceries", 50_000)
-    set_budget_rollover(vault, "groceries", rollover=True)
+    set_budget_rollover(vault, "groceries", rollover=True, today=_OCT)
     _tx(vault, "g_oct", "2026-10-10", -30_000, "groceries")
     _tx(vault, "g_nov", "2026-11-10", -10_000, "groceries")
 
@@ -118,7 +120,7 @@ def test_rollover_carries_unspent(tmp_path: Path) -> None:
 def test_rollover_carries_overspend_negative(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     upsert_budget(vault, "restaurants_dining", 20_000)
-    set_budget_rollover(vault, "restaurants_dining", rollover=True)
+    set_budget_rollover(vault, "restaurants_dining", rollover=True, today=_OCT)
     _tx(vault, "d_oct", "2026-10-10", -25_000, "restaurants_dining")
 
     nov_view = compute_budget_month(vault, "2026-11")
@@ -282,14 +284,12 @@ def test_budgets_report_uses_split_categories(tmp_path: Path) -> None:
 
 
 def test_budget_exceeded_alert_respects_rollover_carry(tmp_path: Path) -> None:
-    from datetime import date  # noqa: PLC0415
-
     from paydar.advisor.budgets import set_budget_rollover  # noqa: PLC0415
     from paydar.insights.alerts import generate_alert_candidates  # noqa: PLC0415
 
     vault = _vault(tmp_path)
     upsert_budget(vault, "groceries", 10_000)
-    set_budget_rollover(vault, "groceries", rollover=True)
+    set_budget_rollover(vault, "groceries", rollover=True, today=_OCT)
     _tx(vault, "oct_small", "2026-10-03", -1_000, "groceries")  # carry 9_000 into November
     _tx(vault, "nov_big", "2026-11-05", -15_000, "groceries")  # available = 10_000 + 9_000 - 15_000
     kinds = {(a.kind, a.ref_id) for a in generate_alert_candidates(vault, today=date(2026, 11, 20))}
@@ -313,3 +313,77 @@ def test_month_view_excludes_people_left_out_of_totals(tmp_path: Path) -> None:
         )
         repos.link_account_holder("acct_chk", other.person_id, role="primary")
     assert _row(compute_budget_month(vault, "2026-11"), "groceries")[2] == 0
+
+
+# --- Review follow-ups: carry starts when rollover is enabled / when assigning began ---
+
+
+def test_rollover_ignores_history_before_rollover_enabled(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 50_000)
+    # 24 months of imported history, each month underspent by 40_000.
+    for i in range(24):
+        year, mon = divmod(2024 * 12 + 11 + i, 12)  # 2024-12 .. 2026-11
+        _tx(vault, f"g_{i}", f"{year:04d}-{mon + 1:02d}-10", -10_000, "groceries")
+    set_budget_rollover(vault, "groceries", rollover=True, today=date(2026, 12, 12))
+
+    view = compute_budget_month(vault, "2026-12")
+    assert _row(view, "groceries") == (50_000, 0, 0, 50_000)
+    # A past month never shows phantom carry either.
+    assert _row(compute_budget_month(vault, "2026-11"), "groceries")[1] == 0
+
+
+def test_rollover_accrues_after_start(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 50_000)
+    _tx(vault, "g_sep", "2026-09-10", -10_000, "groceries")  # before start: no carry
+    set_budget_rollover(vault, "groceries", rollover=True, today=date(2026, 10, 5))
+    _tx(vault, "g_oct", "2026-10-10", -30_000, "groceries")
+    _tx(vault, "g_nov", "2026-11-10", -10_000, "groceries")
+
+    assert _row(compute_budget_month(vault, "2026-10"), "groceries") == (50_000, 0, 30_000, 20_000)
+    assert _row(compute_budget_month(vault, "2026-11"), "groceries") == (
+        50_000,
+        20_000,
+        10_000,
+        60_000,
+    )
+
+
+def test_rollover_carry_starts_at_first_assignment_month(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 50_000)
+    set_budget_rollover(vault, "groceries", rollover=True, today=date(2026, 9, 1))
+    _tx(vault, "g_sep", "2026-09-10", -10_000, "groceries")
+    assign_budget_month(vault, "groceries", "2026-10", 40_000)
+    _tx(vault, "g_oct", "2026-10-10", -30_000, "groceries")
+    # Carry starts at 2026-10 (first budget_months row), not 2026-09.
+    assert _row(compute_budget_month(vault, "2026-11"), "groceries")[1] == 10_000
+
+
+def test_ready_to_assign_ignores_months_before_first_assignment(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    set_budget_mode(vault, "zero_based")
+    for i, mon in enumerate(("2026-06", "2026-07", "2026-08", "2026-09")):
+        _tx(vault, f"pay_{i}", f"{mon}-01", 300_000, "income_paycheck", direction="inflow")
+    _tx(vault, "pay_oct", "2026-10-01", 300_000, "income_paycheck", direction="inflow")
+    assign_budget_month(vault, "groceries", "2026-10", 100_000)
+
+    assert compute_budget_month(vault, "2026-10").ready_to_assign_cents == 200_000
+
+
+def test_ready_to_assign_without_assignments_uses_current_month_only(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    set_budget_mode(vault, "zero_based")
+    _tx(vault, "pay_oct", "2026-10-01", 300_000, "income_paycheck", direction="inflow")
+    _tx(vault, "pay_nov", "2026-11-01", 100_000, "income_paycheck", direction="inflow")
+    assert compute_budget_month(vault, "2026-11").ready_to_assign_cents == 100_000
+
+
+def test_rollover_null_start_means_no_history_carry(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    upsert_budget(vault, "groceries", 50_000)
+    _tx(vault, "g_oct", "2026-10-10", -10_000, "groceries")
+    with vault.write() as conn:  # an existing vault: rollover on, no recorded start month
+        conn.execute("UPDATE category_budgets SET rollover = 1, rollover_start_month = NULL")
+    assert _row(compute_budget_month(vault, "2026-11"), "groceries")[1] == 0

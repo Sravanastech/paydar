@@ -139,14 +139,23 @@ def assign_budget_month(vault: Vault, category_id: str, month: str, assigned_cen
     return saved.assigned_cents
 
 
-def set_budget_rollover(vault: Vault, category_id: str, *, rollover: bool) -> bool:
-    """Turn rollover on/off for a category's monthly budget (LookupError if it has none)."""
+def set_budget_rollover(
+    vault: Vault, category_id: str, *, rollover: bool, today: date | None = None
+) -> bool:
+    """Turn rollover on/off for a category's monthly budget (LookupError if it has none).
+
+    Turning it on records ``today``'s month as the start; carry never accrues before it.
+    """
     flag = 1 if rollover else 0
+    start_month = _month_key(*((today or date.today()).timetuple()[:2]))
     with vault.write() as conn:
         _require_category(Repos(conn), category_id)
         cursor = conn.execute(
-            "UPDATE category_budgets SET rollover = ? WHERE category_id = ? AND period_kind = ?",
-            (flag, category_id, _PERIOD_MONTH),
+            "UPDATE category_budgets SET rollover = ?, rollover_start_month = CASE"
+            " WHEN ? = 0 OR (rollover = 1 AND rollover_start_month IS NOT NULL)"
+            " THEN rollover_start_month ELSE ? END"
+            " WHERE category_id = ? AND period_kind = ?",
+            (flag, flag, start_month, category_id, _PERIOD_MONTH),
         )
         if cursor.rowcount == 0:
             msg = f"No monthly budget for {category_id}; set a monthly limit first"
@@ -216,7 +225,8 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
         transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
         split_rows = repos.list_all_transaction_splits()
         budget_rows = conn.execute(
-            "SELECT category_id, limit_cents, rollover FROM category_budgets WHERE period_kind = ?",
+            "SELECT category_id, limit_cents, rollover, rollover_start_month"
+            " FROM category_budgets WHERE period_kind = ?",
             (_PERIOD_MONTH,),
         ).fetchall()
         month_rows = conn.execute(
@@ -240,12 +250,22 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
     )
 
     budgeted = sorted(set(limits) | {cat for cat, _ in assigned_rows})
-    earliest = [month, *(m for _, m in assigned_rows)]
-    earliest.extend(line.tx_date.isoformat()[:7] for line in lines)
-    months = _months_between(min(earliest), month)
+    first_row: dict[str, str] = {}
+    for cat, row_month in assigned_rows:
+        first_row[cat] = min(first_row.get(cat, row_month), row_month)
+    # Carry accrues only from max(rollover start, first assignment row); NULL start = no history.
+    carry_start = {
+        str(r["category_id"]): max(
+            str(r["rollover_start_month"] or month), first_row.get(str(r["category_id"]), "")
+        )
+        for r in budget_rows
+    }
+    ready_start = min(first_row.values(), default=month)
+    months = _months_between(min([ready_start, month, *carry_start.values()]), month)
 
     carry = dict.fromkeys(budgeted, 0)
     ready_carry = 0
+    ready_cents = 0
     income_cents = 0
     assigned_total = 0
     spent: dict[str, int] = {}
@@ -259,10 +279,13 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
         assigned_total = sum(assigned.values())
         income_cents = flow.income_cents
         current_carry = dict(carry)
-        ready_carry = income_cents + ready_carry - assigned_total
+        ready_cents = income_cents + ready_carry - assigned_total
         for cat in budgeted:
             available = assigned[cat] + carry[cat] - spent.get(cat, 0)
-            carry[cat] = available if rollover.get(cat, False) else 0
+            rolls = rollover.get(cat, False) and current >= carry_start.get(cat, month)
+            carry[cat] = available if rolls else 0
+        if current >= ready_start:
+            ready_carry = ready_cents
 
     progress = compute_budget_progress(
         budgets=[(cat, assigned[cat]) for cat in budgeted],
@@ -287,6 +310,6 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
         mode=mode,
         income_cents=income_cents,
         assigned_total_cents=assigned_total,
-        ready_to_assign_cents=ready_carry if mode == "zero_based" else None,
+        ready_to_assign_cents=ready_cents if mode == "zero_based" else None,
         categories=rows,
     )

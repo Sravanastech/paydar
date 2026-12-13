@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from paydar.api.http import create_app
 from paydar.crypto.envelope import KdfParams
@@ -220,3 +221,43 @@ def test_scan_response_fields_match_what_the_ui_reads(tmp_path: Path) -> None:
         assert field in app_js
     for stale in ("result.imported", "result.needs_attention", "result.processed"):
         assert stale not in app_js
+
+
+def test_delete_manual_balance_linked_to_goal_unlinks_goal(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    item = client.post(
+        "/api/advisor/manual-balances",
+        json={"label": "HSA", "item_class": "asset", "item_type": "hsa", "balance_cents": 50_000},
+    )
+    assert item.status_code == 200, item.text
+    item_id = item.json()["item_id"]
+    goal = client.post(
+        "/api/v1/goals",
+        json={
+            "name": "HSA goal",
+            "kind": "savings",
+            "target_cents": 100_000,
+            "linked_manual_item_id": item_id,
+        },
+    )
+    assert goal.status_code == 200, goal.text
+    goal_id = goal.json()["goal_id"]
+
+    deleted = client.delete(f"/api/advisor/manual-balances/{item_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(f"/api/v1/goals/{goal_id}").json()["linked_manual_item_id"] is None
+    assert client.delete(f"/api/advisor/manual-balances/{item_id}").status_code == 404
+
+
+def test_delete_manual_balance_other_integrity_error_is_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3  # noqa: PLC0415
+
+    client, _ = _unlocked_client(tmp_path)
+
+    def _boom(self: Repos, item_id: str) -> bool:
+        raise sqlite3.IntegrityError("FOREIGN KEY constraint failed")
+
+    monkeypatch.setattr(Repos, "delete_manual_balance", _boom)
+    assert client.delete("/api/advisor/manual-balances/any").status_code == 409

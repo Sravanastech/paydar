@@ -7,6 +7,7 @@ import binascii
 import dataclasses
 import os
 import secrets
+import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -811,7 +812,9 @@ def create_app(  # noqa: PLR0915
         vault = state.require_unlocked()
         try:
             with vault.write() as conn:
-                deleted = Repos(conn).delete_manual_balance(item_id)
+                repos = Repos(conn)
+                repos.unlink_goals_from_manual_item(item_id)
+                deleted = repos.delete_manual_balance(item_id)
                 if not deleted:
                     raise HTTPException(status_code=404, detail="Manual balance item not found")
                 vault.append_audit(
@@ -822,6 +825,8 @@ def create_app(  # noqa: PLR0915
                 )
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="Manual balance is still in use") from exc
 
         return {"deleted": True, "item_id": item_id}
 
