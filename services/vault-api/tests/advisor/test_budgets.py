@@ -387,3 +387,101 @@ def test_rollover_null_start_means_no_history_carry(tmp_path: Path) -> None:
     with vault.write() as conn:  # an existing vault: rollover on, no recorded start month
         conn.execute("UPDATE category_budgets SET rollover = 1, rollover_start_month = NULL")
     assert _row(compute_budget_month(vault, "2026-11"), "groceries")[1] == 0
+
+
+def test_ready_to_assign_absorbs_non_rollover_overspend(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    set_budget_mode(vault, "zero_based")
+    _tx(vault, "pay_oct", "2026-10-01", 100_000, "income_paycheck", direction="inflow")
+    assign_budget_month(vault, "groceries", "2026-10", 50_000)
+    _tx(vault, "g_oct", "2026-10-10", -90_000, "groceries")
+    assign_budget_month(vault, "groceries", "2026-11", 0)
+
+    assert compute_budget_month(vault, "2026-10").ready_to_assign_cents == 50_000
+    # Nov carry: 100_000 - 50_000 unassigned, minus the 40_000 October overspend.
+    assert compute_budget_month(vault, "2026-11").ready_to_assign_cents == 10_000
+
+
+def test_cashflow_breakdown_honours_income_splits(tmp_path: Path) -> None:
+    from paydar.insights.safe_to_spend import compute_dashboard_insights  # noqa: PLC0415
+
+    vault = _vault(tmp_path)
+    _tx(vault, "pay", "2026-11-01", 100_000, "income_side_hustle", direction="inflow")
+    set_transaction_splits(
+        vault,
+        "pay",
+        [
+            NewTransactionSplit(category_id="income_paycheck", amount_cents=60_000),
+            NewTransactionSplit(category_id="groceries", amount_cents=40_000),
+        ],
+    )
+    report = compute_dashboard_insights(vault, period="2026-11")
+    assert report.income_cents == 60_000
+    assert report.breakdown.salary_cents == 60_000
+    assert report.breakdown.salary_cents + report.breakdown.other_income_cents == (
+        report.income_cents
+    )
+
+
+def test_outbound_buckets_use_splits_and_skip_excluded_dates(tmp_path: Path) -> None:
+    from paydar.advisor.privacy import build_outbound_payload  # noqa: PLC0415
+    from paydar.store.repos import NewPerson  # noqa: PLC0415
+
+    vault = _vault(tmp_path)
+    for i in range(3):
+        _tx(vault, f"costco{i}", f"2026-11-0{i + 1}", -12_000, "shopping_lifestyle")
+        set_transaction_splits(
+            vault,
+            f"costco{i}",
+            [
+                NewTransactionSplit(category_id="groceries", amount_cents=-11_000),
+                NewTransactionSplit(category_id="restaurants_dining", amount_cents=-1_000),
+            ],
+        )
+    with vault.write() as conn:  # a parent's account, left out of totals, with a later date
+        repos = Repos(conn)
+        repos.create_account(
+            NewAccount(
+                account_id="acct_parent",
+                display_label="Parent",
+                institution_key="chase",
+                account_class="asset",
+                account_type="checking",
+            )
+        )
+        repos.create_statement(
+            NewStatement(
+                statement_id="stmt_parent",
+                account_id="acct_parent",
+                file_sha256="sha_chk",
+                period_start="2026-12-01",
+                period_end="2026-12-31",
+            )
+        )
+        repos.insert_transactions(
+            [
+                NewTransaction(
+                    tx_id="parent_tx",
+                    account_id="acct_parent",
+                    statement_id="stmt_parent",
+                    tx_date="2026-12-20",
+                    post_date="2026-12-20",
+                    raw_description="X",
+                    normalized_merchant="X",
+                    amount_cents=-5_000,
+                    dedupe_key="d_parent",
+                    category_id="groceries",
+                    direction="outflow",
+                    needs_review=False,
+                )
+            ]
+        )
+        parent = repos.create_person(
+            NewPerson(display_name="Sample Parent", relationship="parent", include_in_totals=False)
+        )
+        repos.link_account_holder("acct_parent", parent.person_id, role="primary")
+
+    payload, _ = build_outbound_payload(vault)
+    cats = {b.category_id for b in payload.categories}
+    assert "groceries" in cats
+    assert "shopping_lifestyle" not in cats

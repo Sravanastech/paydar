@@ -212,7 +212,7 @@ def set_transaction_splits(
 # -- month view -------------------------------------------------------------------
 
 
-def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
+def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:  # noqa: PLR0915
     """Compute per-category assigned/carry/spent/available and zero-based ready-to-assign."""
     parse_month(month)
     with vault.read() as conn:
@@ -280,12 +280,16 @@ def compute_budget_month(vault: Vault, month: str) -> BudgetMonthView:
         income_cents = flow.income_cents
         current_carry = dict(carry)
         ready_cents = income_cents + ready_carry - assigned_total
+        overspend = 0
         for cat in budgeted:
             available = assigned[cat] + carry[cat] - spent.get(cat, 0)
             rolls = rollover.get(cat, False) and current >= carry_start.get(cat, month)
             carry[cat] = available if rolls else 0
+            if not rolls:
+                overspend += min(available, 0)
         if current >= ready_start:
-            ready_carry = ready_cents
+            # Non-rollover overspend is not carried by its category, so it comes out of ready.
+            ready_carry = ready_cents + overspend
 
     progress = compute_budget_progress(
         budgets=[(cat, assigned[cat]) for cat in budgeted],

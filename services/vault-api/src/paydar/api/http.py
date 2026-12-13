@@ -1081,7 +1081,7 @@ def create_app(  # noqa: PLR0915
         }
 
     api.include_router(build_money_router(state.require_unlocked))
-    api.include_router(build_people_router(state.require_unlocked))
+    api.include_router(build_people_router(state.require_unlocked, paths))
     api.include_router(build_planning_router(state.require_unlocked))
     # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.
     app.include_router(api, prefix="/api/v1")

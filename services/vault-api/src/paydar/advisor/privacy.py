@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Literal, get_args
 
 from paydar_contracts.categories import CATEGORY_GROUP_BY_ID, LEAF_IDS, GroupKey
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -234,7 +234,17 @@ def verify_no_leaks(
     )
 
 
-def build_outbound_payload(
+# Words every payload carries (keys and fixed values): never treated as a person's name.
+_PAYLOAD_WORDS: tuple[str, ...] = (
+    *OutboundPayloadV1.model_fields,
+    *CategoryBucket.model_fields,
+    *get_args(CoarsenMode),
+    *get_args(GroupKey),
+    "v1",
+)
+
+
+def build_outbound_payload(  # noqa: PLR0912
     vault: Vault,
     *,
     question: str = "",
@@ -252,9 +262,12 @@ def build_outbound_payload(
             a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
         ]
         statements = repos.list_statements()
-        transactions = repos.list_transactions()
+        transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
+        split_parts: dict[str, list[tuple[str, int]]] = {}
+        for split in repos.list_all_transaction_splits():
+            split_parts.setdefault(split.tx_id, []).append((split.category_id, split.amount_cents))
         # Holder names are PII: any of them in the payload (e.g. in the question) fails the check.
-        holder_terms = holder_name_terms(repos)
+        holder_terms = holder_name_terms(repos, reserved=_PAYLOAD_WORDS)
 
     accounts_by_id = {a.account_id: a for a in accounts}
     recon_by_statement = {s.statement_id: s.recon_status for s in statements}
@@ -276,15 +289,18 @@ def build_outbound_payload(
                 continue
             if tx.direction not in ("outflow", "contra_expense"):
                 continue
-            if tx.category_id not in LEAF_IDS:
-                continue
             acct = accounts_by_id.get(tx.account_id)
             if acct is None:
                 continue
-            signed_user = user_cents(AccountClass(acct.account_class), tx.amount_cents)
-            spend_delta = -signed_user
-            cat_totals[tx.category_id] = cat_totals.get(tx.category_id, 0) + spend_delta
-            cat_counts[tx.category_id] = cat_counts.get(tx.category_id, 0) + 1
+            for category_id, amount_cents in split_parts.get(
+                tx.tx_id, [(tx.category_id, tx.amount_cents)]
+            ):
+                if category_id not in LEAF_IDS:
+                    continue
+                signed_user = user_cents(AccountClass(acct.account_class), amount_cents)
+                spend_delta = -signed_user
+                cat_totals[category_id] = cat_totals.get(category_id, 0) + spend_delta
+                cat_counts[category_id] = cat_counts.get(category_id, 0) + 1
 
     buckets: list[CategoryBucket] = []
     for cat_id, total_cents in cat_totals.items():

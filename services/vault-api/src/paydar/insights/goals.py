@@ -9,6 +9,7 @@ from datetime import date
 
 from paydar.advisor.planner import DebtInput, compare_debt_strategies
 from paydar.insights.safe_to_spend import _latest_statement_by_account
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import GoalContributionRow, GoalRow, ManualBalanceRow, Repos
 from paydar.store.vault import Vault
 
@@ -150,7 +151,8 @@ def list_goal_progress(
             goals = [found] if found is not None else []
         else:
             goals = repos.list_goals(include_archived=include_archived)
-        statements = repos.list_statements()
+        excluded = excluded_account_ids(repos)
+        statements = [s for s in repos.list_statements() if s.account_id not in excluded]
         manual_items = {m.item_id: m for m in repos.list_manual_balances()}
         contributions = {g.goal_id: repos.list_goal_contributions(g.goal_id) for g in goals}
 

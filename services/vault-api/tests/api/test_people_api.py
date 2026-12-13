@@ -182,3 +182,58 @@ def test_resolve_unknown_person_id_rejected(tmp_path: Path) -> None:
     )
     assert resp.status_code == 404
     assert len(client.get("/api/v1/holder-review").json()["items"]) == 1
+
+
+def test_absorb_parked_file_is_archived_after_resolve(tmp_path: Path) -> None:
+    from paydar.store.repos import Repos  # noqa: PLC0415
+    from paydar.store.vault import Vault  # noqa: PLC0415
+
+    client = _client(tmp_path)
+    me = client.get("/api/v1/people").json()["people"][0]
+    upload = client.post(
+        "/api/v1/inbox/upload",
+        json={
+            "filename": "chase_3333.pdf",
+            "content_b64": base64.b64encode(_pdf(("JANE Q SAMPLE",), "3333")).decode("ascii"),
+        },
+    )
+    assert upload.status_code == 200
+    scan = client.post("/api/v1/inbox/scan", json={"mode": "absorb", "auto_create_accounts": True})
+    assert [o["status"] for o in scan.json()["outcomes"]] == ["holder_review"]
+    inbox = tmp_path / "home" / "Inbox"
+    parked = [p for p in inbox.rglob("*.pdf")]
+    assert len(parked) == 1
+
+    statement_id = client.get("/api/v1/holder-review").json()["items"][0]["statement_id"]
+    resolved = client.post(
+        f"/api/v1/holder-review/{statement_id}/resolve",
+        json={"mappings": [{"name": "JANE Q SAMPLE", "person_id": me["person_id"]}]},
+    )
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["status"] == "imported"
+    assert not parked[0].exists()
+
+    paths = PaydarPaths(tmp_path / "home")
+    client.post("/api/v1/lock")
+    vault = Vault.open(paths)
+    vault.unlock(_PASS)
+    with vault.read() as conn:
+        repos = Repos(conn)
+        sha = scan.json()["outcomes"][0]["file_sha256"]
+        log = repos.get_ingestion_log(sha)
+        assert log is not None
+        assert (log.status, log.lifecycle) == ("imported", "deleted")
+        assert repos.get_statement_file(sha) is not None
+
+
+def test_retain_parked_file_stays_after_resolve(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    me = client.get("/api/v1/people").json()["people"][0]
+    _park(client, ("JANE Q SAMPLE",), last4="4444")
+    statement_id = client.get("/api/v1/holder-review").json()["items"][0]["statement_id"]
+    resolved = client.post(
+        f"/api/v1/holder-review/{statement_id}/resolve",
+        json={"mappings": [{"name": "JANE Q SAMPLE", "person_id": me["person_id"]}]},
+    )
+    assert resolved.status_code == 200
+    assert len(list((tmp_path / "home" / "Inbox").rglob("*.pdf"))) == 1

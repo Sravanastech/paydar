@@ -210,3 +210,38 @@ def test_alert_payload_has_no_raw_merchant_or_names(vault: Vault, seed: Any) -> 
     for needle in ("NETFLIX", "BIG TV", "ALICE", "WONDERLAND"):
         assert needle not in blob.upper()
     assert all(v.message for v in views)
+
+
+def _exclude(vault: Vault, account_id: str) -> None:
+    with vault.write() as conn:
+        repos = Repos(conn)
+        other = repos.create_person(
+            NewPerson(display_name="Sample Parent", relationship="parent", include_in_totals=False)
+        )
+        repos.link_account_holder(account_id, other.person_id, role="primary")
+
+
+def test_excluded_person_account_raises_no_alerts(vault: Vault, seed: Any) -> None:
+    from paydar.insights.forecast import compute_forecast  # noqa: PLC0415
+
+    acct = seed.account(last4="9999")
+    stmt = seed.statement(
+        acct, period_start="2026-09-01", period_end="2026-10-01", closing_cents=100_000
+    )
+    for on in ("2026-09-20", "2026-10-20", "2026-11-20"):
+        seed.tx(
+            acct,
+            stmt,
+            on=on,
+            merchant="LANDLORD",
+            amount_cents=-150_000,
+            category_id="housing_rent",
+        )
+    seed.tx(acct, stmt, on="2026-12-03", merchant="BIG TV STORE", amount_cents=-60_000)
+    _exclude(vault, acct)
+
+    refresh_alerts(vault, TODAY)
+
+    kinds = {a.kind for a in _unread(vault)}
+    assert not kinds & {"large_tx", "statement_due", "low_balance"}
+    assert compute_forecast(vault, today=TODAY, days=30).start_balance_cents == 0

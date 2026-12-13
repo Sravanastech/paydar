@@ -183,3 +183,18 @@ def test_holder_names_never_logged(
     text = "\n".join(r.getMessage() for r in caplog.records).upper()
     assert "SAMPLE" not in text
     assert "JANE" not in text
+
+
+def test_single_word_person_names_blocked_outbound(vault: Vault) -> None:
+    _person(vault, "Priyanka", (), rel="spouse", include=True)
+    _person(vault, "Groceries", (), rel="other", include=True)  # equals a category name
+    _person(vault, "Income", (), rel="other", include=True)  # a payload key fragment, not a key
+
+    _, leak = build_outbound_payload(vault, question="Can priyanka afford a new car?")
+    assert leak.passed is False
+    assert "blocklist_term" in {v.rule for v in leak.violations}
+    assert all("PRIYANKA" not in v.detail.upper() for v in leak.violations)
+
+    # "Me" (the seeded self person) and category-named people never block a request.
+    _, ok = build_outbound_payload(vault, question="How do I save more?")
+    assert ok.passed is True

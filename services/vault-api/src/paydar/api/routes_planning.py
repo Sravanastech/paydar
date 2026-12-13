@@ -20,6 +20,8 @@ from paydar.store.vault import Vault
 
 _MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
 _DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+_MAX_CENTS = 10**13
+_MIN_YEAR = 1900
 
 
 class _StrictBody(BaseModel):
@@ -29,16 +31,16 @@ class _StrictBody(BaseModel):
 class GoalBody(_StrictBody):
     name: str = Field(min_length=1, max_length=120)
     kind: Literal["savings", "sinking_fund", "debt_payoff"]
-    target_cents: int = Field(gt=0)
+    target_cents: int = Field(gt=0, le=_MAX_CENTS)
     target_date: str | None = Field(default=None, pattern=_DATE_PATTERN)
     linked_account_id: str | None = None
     linked_manual_item_id: str | None = None
-    monthly_contribution_cents: int = Field(ge=0, default=0)
+    monthly_contribution_cents: int = Field(ge=0, le=_MAX_CENTS, default=0)
 
 
 class ContributionBody(_StrictBody):
     month: str = Field(pattern=_MONTH_PATTERN)
-    amount_cents: int
+    amount_cents: int = Field(ge=-_MAX_CENTS, le=_MAX_CENTS)
 
 
 class AlertRuleBody(_StrictBody):
@@ -168,6 +170,8 @@ def build_planning_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  
     @router.get("/calendar")
     def get_calendar(month: str = Query(pattern=_MONTH_PATTERN)) -> dict[str, Any]:
         vault = require_unlocked()
+        if int(month[:4]) < _MIN_YEAR:
+            raise HTTPException(status_code=422, detail="month must be 1900-01 or later")
         events = compute_calendar(vault, today=_today(), month=month)
         return {"month": month, "events": [dataclasses.asdict(e) for e in events]}
 

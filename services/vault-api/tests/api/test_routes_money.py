@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -212,3 +213,28 @@ def test_tags_and_note_api(tmp_path: Path) -> None:
     listing = client.get(f"{_V1}/tags/{tag_id}/transactions").json()
     assert [t["tx_id"] for t in listing["items"]] == ["costco"]
     assert client.get(f"{_V1}/transactions").json()["items"][0]["tags"] == ["trip"]
+
+
+def _month_offset(months: int) -> str:
+    today = date.today()
+    year, mon = divmod(today.year * 12 + today.month - 1 + months, 12)
+    return f"{year:04d}-{mon + 1:02d}"
+
+
+def test_budget_month_range_is_bounded(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    ok_month = _month_offset(12)
+    far_month = _month_offset(13)
+    assert client.get(f"{_V1}/budgets/month", params={"month": ok_month}).status_code == 200
+    for bad in (far_month, "1899-12", "0000-01"):
+        assert client.get(f"{_V1}/budgets/month", params={"month": bad}).status_code == 422, bad
+        put = client.put(f"{_V1}/budgets/month/{bad}/groceries", json={"assigned_cents": 1})
+        assert put.status_code == 422, bad
+
+
+def test_budget_assigned_cents_is_bounded(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    url = f"{_V1}/budgets/month/2026-11/groceries"
+    assert client.put(url, json={"assigned_cents": 10**13}).status_code == 200
+    assert client.put(url, json={"assigned_cents": 10**13 + 1}).status_code == 422
+    assert client.put(url, json={"assigned_cents": 2**70}).status_code == 422

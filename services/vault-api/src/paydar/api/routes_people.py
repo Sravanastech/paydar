@@ -11,11 +11,13 @@ from collections.abc import Callable
 from typing import Any, Literal, Self
 
 from fastapi import APIRouter, HTTPException
+from paydar_contracts.folder import PaydarPaths
 from paydar_contracts.parse import ParsedStatement
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from paydar.categorize.rules import reapply_categorization
 from paydar.crypto.lockstate import VaultLocked
+from paydar.ingest.absorb import finish_resolved_absorb_file
 from paydar.ingest.holders import normalize_holder_name
 from paydar.ingest.importer import resume_holder_review_in
 from paydar.store.repos import NewPerson, PersonRow, Repos
@@ -74,7 +76,9 @@ def _locked() -> HTTPException:
     return HTTPException(status_code=423, detail="Vault is locked")
 
 
-def build_people_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  # noqa: PLR0915
+def build_people_router(  # noqa: PLR0915
+    require_unlocked: Callable[[], Vault], paths: PaydarPaths | None = None
+) -> APIRouter:
     """Routes for people CRUD and resolving statements parked on an unknown holder."""
     router = APIRouter()
 
@@ -193,6 +197,7 @@ def build_people_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  # 
                         )
                     repos.add_person_alias(alias, person.person_id)
 
+                inbox_mode = review.inbox_mode
                 outcome = resume_holder_review_in(vault, conn, statement_id)
                 person_ids = [
                     h.person_id for h in repos.list_account_holders(account_id=review.account_id)
@@ -204,6 +209,8 @@ def build_people_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  # 
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Holder names still unresolved") from exc
 
+        if paths is not None and inbox_mode == "absorb" and outcome.status == "imported":
+            finish_resolved_absorb_file(vault, paths, outcome.file_sha256)
         # Resumed rows arrive uncategorized, like a fresh import: apply rules now.
         reapply_categorization(vault)
         return {

@@ -18,6 +18,7 @@ from paydar.insights.safe_to_spend import (
     detect_recurring_bills,
     estimate_next_payday,
 )
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import (
     AccountRow,
     PayrollProfileRow,
@@ -442,9 +443,12 @@ class _Inputs:
 def _load(vault: Vault) -> _Inputs:
     with vault.read() as conn:
         repos = Repos(conn)
-        accounts = repos.list_accounts(active_only=True)
-        statements = repos.list_statements()
-        transactions = repos.list_transactions()
+        excluded = excluded_account_ids(repos)
+        accounts = [
+            a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
+        ]
+        statements = [s for s in repos.list_statements() if s.account_id not in excluded]
+        transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
         payroll = repos.get_payroll_profile()
         transfer_ids = (
             frozenset(

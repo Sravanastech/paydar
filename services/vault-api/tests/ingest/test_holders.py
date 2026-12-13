@@ -238,3 +238,28 @@ def test_name_variants_normalize_equal(  # noqa: PLR0913, PLR0917
     canonical = normalize_holder_name(f"{first} {last}")
     assert normalize_holder_name(variant) == canonical
     assert canonical == f"{first} {last}".upper()
+
+
+def test_concurrent_scans_park_a_statement_once(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parsed, meta = _parsed(_statement("3333", ("JANE Q SAMPLE",)), tag="race")
+    assert import_parsed(vault, parsed, meta, auto_create_account=True).status == "holder_review"
+
+    # A second scan read the log before the first scan committed: its pre-check saw nothing.
+    real_get = Repos.get_ingestion_log
+    calls = {"n": 0}
+
+    def _stale_once(self: Repos, file_sha256: str) -> object:
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real_get(self, file_sha256)
+
+    monkeypatch.setattr(Repos, "get_ingestion_log", _stale_once)
+    again = import_parsed(vault, parsed, meta, auto_create_account=True)
+    monkeypatch.undo()
+
+    assert again.status == "holder_review"
+    with vault.read() as conn:
+        repos = Repos(conn)
+        assert len(repos.list_holder_reviews()) == 1
+        assert len(repos.list_unread_alerts()) == 1

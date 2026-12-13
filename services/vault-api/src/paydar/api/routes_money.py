@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
@@ -15,6 +16,7 @@ from paydar.advisor.budgets import (
     compute_budget_month,
     get_budget_mode,
     get_transaction_splits,
+    parse_month,
     set_budget_mode,
     set_budget_rollover,
     set_transaction_splits,
@@ -26,6 +28,9 @@ from paydar.store.repos import NewTransactionSplit, Repos
 from paydar.store.vault import Vault
 
 _MAX_SPLITS = 50
+_MAX_CENTS = 10**13
+_MIN_YEAR = 1900
+_MAX_MONTHS_AHEAD = 12
 
 
 class _StrictBody(BaseModel):
@@ -55,7 +60,7 @@ class TransactionSplitsBody(_StrictBody):
 
 
 class BudgetAssignBody(_StrictBody):
-    assigned_cents: int = Field(ge=0)
+    assigned_cents: int = Field(ge=0, le=_MAX_CENTS)
 
 
 class BudgetRolloverBody(_StrictBody):
@@ -64,6 +69,20 @@ class BudgetRolloverBody(_StrictBody):
 
 class BudgetModeBody(_StrictBody):
     mode: Literal["category", "zero_based"]
+
+
+def _check_month_range(month: str) -> None:
+    """422 when a well-formed month is before 1900-01 or more than 12 months after today."""
+    try:
+        year, mon = parse_month(month)
+    except ValueError:
+        return  # malformed months keep their 400 from the budget layer
+    today = datetime.now(UTC).date()
+    ahead = (year * 12 + mon) - (today.year * 12 + today.month)
+    if year < _MIN_YEAR or ahead > _MAX_MONTHS_AHEAD:
+        raise HTTPException(
+            status_code=422, detail="month must be 1900-01 or later and at most 12 months ahead"
+        )
 
 
 def _locked() -> HTTPException:
@@ -164,6 +183,7 @@ def build_money_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  # n
     @router.get("/budgets/month")
     def get_budget_month(month: str) -> dict[str, Any]:
         vault = require_unlocked()
+        _check_month_range(month)
         try:
             view = compute_budget_month(vault, month)
         except VaultLocked as exc:
@@ -175,6 +195,7 @@ def build_money_router(require_unlocked: Callable[[], Vault]) -> APIRouter:  # n
     @router.put("/budgets/month/{month}/{category_id}")
     def put_budget_month(month: str, category_id: str, body: BudgetAssignBody) -> dict[str, Any]:
         vault = require_unlocked()
+        _check_month_range(month)
         try:
             assigned = assign_budget_month(vault, category_id, month, body.assigned_cents)
         except VaultLocked as exc:

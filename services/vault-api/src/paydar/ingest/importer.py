@@ -403,6 +403,7 @@ def _park_statement(  # noqa: PLR0913
     acct: AccountRow,
     *,
     file_sha256: str,
+    inbox_mode: InboxMode | None = None,
 ) -> str:
     """Hold a statement with an unknown holder; no statement row, no transactions, one alert."""
     review = repos.create_holder_review(
@@ -410,6 +411,7 @@ def _park_statement(  # noqa: PLR0913
         account_id=acct.account_id,
         holder_names_raw=json.dumps(list(stmt.holder_names_hint)),
         parsed_statement_json=stmt.model_dump_json(),
+        inbox_mode=inbox_mode,
     )
     # The alert carries only the statement id: holder names are PII and stay in the vault.
     repos.insert_alert_if_new(
@@ -429,23 +431,12 @@ def _park_statement(  # noqa: PLR0913
     return review.statement_id
 
 
-def import_parsed(  # noqa: PLR0913
-    vault: Vault,
-    parsed: ParseResult,
-    meta: FileMeta,
-    *,
-    auto_create_account: bool = False,
-    categorizer: CategorizerFn | None = None,
-    raw_bytes: bytes | None = None,
-) -> ImportOutcome:
-    """Import a parsed statement bundle into the vault with reconciliation, dedupe, and transfers."""
-    total_rows = sum(len(s.rows) for s in parsed.statements)
-
-    with vault.read() as conn:
-        existing_log = Repos(conn).get_ingestion_log(parsed.file_sha256)
+def _already_handled(repos: Repos, file_sha256: str, total_rows: int) -> ImportOutcome | None:
+    """Outcome for a file that is already imported or parked, else None."""
+    existing_log = repos.get_ingestion_log(file_sha256)
     if existing_log is not None and existing_log.status == "imported":
         return ImportOutcome(
-            file_sha256=parsed.file_sha256,
+            file_sha256=file_sha256,
             status="imported",
             statement_ids=[],
             rows_parsed=total_rows,
@@ -456,7 +447,7 @@ def import_parsed(  # noqa: PLR0913
     if existing_log is not None and existing_log.status == "holder_review":
         # Already parked: wait for the owner instead of parking (or importing) it twice.
         return ImportOutcome(
-            file_sha256=parsed.file_sha256,
+            file_sha256=file_sha256,
             status="holder_review",
             statement_ids=[],
             rows_parsed=total_rows,
@@ -464,6 +455,26 @@ def import_parsed(  # noqa: PLR0913
             rows_duplicate=0,
             recon_statuses=[],
         )
+    return None
+
+
+def import_parsed(  # noqa: PLR0913, PLR0915
+    vault: Vault,
+    parsed: ParseResult,
+    meta: FileMeta,
+    *,
+    auto_create_account: bool = False,
+    categorizer: CategorizerFn | None = None,
+    raw_bytes: bytes | None = None,
+    inbox_mode: InboxMode | None = None,
+) -> ImportOutcome:
+    """Import a parsed statement bundle into the vault with reconciliation, dedupe, and transfers."""
+    total_rows = sum(len(s.rows) for s in parsed.statements)
+
+    with vault.read() as conn:
+        done = _already_handled(Repos(conn), parsed.file_sha256, total_rows)
+    if done is not None:
+        return done
 
     now_iso = utc_ts(datetime.now(UTC))
     statement_ids: list[str] = []
@@ -474,6 +485,10 @@ def import_parsed(  # noqa: PLR0913
 
     with vault.write() as conn:
         repos = Repos(conn)
+        # Re-check under the write lock: a concurrent scan may have imported or parked it.
+        done = _already_handled(repos, parsed.file_sha256, total_rows)
+        if done is not None:
+            return done
         accounts = repos.list_accounts(active_only=True)
         resolved_pairs: list[tuple[int, AccountRow]] = []
 
@@ -538,7 +553,13 @@ def import_parsed(  # noqa: PLR0913
                 if resolution.unknown_names:
                     parked_ids.append(
                         _park_statement(
-                            vault, conn, repos, stmt, acct, file_sha256=parsed.file_sha256
+                            vault,
+                            conn,
+                            repos,
+                            stmt,
+                            acct,
+                            file_sha256=parsed.file_sha256,
+                            inbox_mode=inbox_mode,
                         )
                     )
                     continue
@@ -806,6 +827,7 @@ def scan_and_import_inbox(  # noqa: PLR0913
             auto_create_account=auto_create_accounts,
             categorizer=categorizer,
             raw_bytes=raw_bytes,
+            inbox_mode=mode,
         )
         outcomes.append(outcome)
 

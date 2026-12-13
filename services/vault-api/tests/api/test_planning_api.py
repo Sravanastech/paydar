@@ -261,3 +261,27 @@ def test_delete_manual_balance_other_integrity_error_is_409(
 
     monkeypatch.setattr(Repos, "delete_manual_balance", _boom)
     assert client.delete("/api/advisor/manual-balances/any").status_code == 409
+
+
+def test_calendar_rejects_years_before_1900(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    assert client.get("/api/v1/calendar?month=0000-01").status_code == 422
+    assert client.get("/api/v1/calendar?month=1899-12").status_code == 422
+    assert client.get("/api/v1/calendar?month=1900-01").status_code == 200
+
+
+def test_goal_amounts_are_bounded(tmp_path: Path) -> None:
+    client, _ = _unlocked_client(tmp_path)
+    base = {"name": "x", "kind": "savings"}
+    assert client.post("/api/v1/goals", json={**base, "target_cents": 10**13}).status_code == 200
+    big = client.post("/api/v1/goals", json={**base, "target_cents": 10**13 + 1})
+    assert big.status_code == 422
+    huge = client.post(
+        "/api/v1/goals", json={**base, "target_cents": 1, "monthly_contribution_cents": 2**70}
+    )
+    assert huge.status_code == 422
+    goal_id = client.get("/api/v1/goals").json()["items"][0]["goal_id"]
+    url = f"/api/v1/goals/{goal_id}/contributions"
+    for amount, code in ((10**13, 200), (-(10**13), 200), (10**13 + 1, 422), (-(2**70), 422)):
+        resp = client.post(url, json={"month": "2026-11", "amount_cents": amount})
+        assert resp.status_code == code, amount

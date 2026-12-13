@@ -291,6 +291,7 @@ class HolderReviewRow:
     holder_names_raw: str
     parsed_statement_json: str
     created_at: str
+    inbox_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,6 +539,7 @@ def _row_to_holder_review(row: sqlite3.Row) -> HolderReviewRow:
         holder_names_raw=str(row["holder_names_raw"]),
         parsed_statement_json=str(row["parsed_statement_json"]),
         created_at=str(row["created_at"]),
+        inbox_mode=str(row["inbox_mode"]) if row["inbox_mode"] is not None else None,
     )
 
 
@@ -1369,7 +1371,7 @@ class Repos:
 
     # -- Holder review (statements parked until an unknown holder is named) --
 
-    def create_holder_review(
+    def create_holder_review(  # noqa: PLR0913
         self,
         *,
         file_sha256: str,
@@ -1377,14 +1379,15 @@ class Repos:
         holder_names_raw: str,
         parsed_statement_json: str,
         statement_id: str | None = None,
+        inbox_mode: str | None = None,
     ) -> HolderReviewRow:
         review_id = statement_id or new_ulid(self._clock)
         self._conn.execute(
             """
             INSERT INTO holder_review (
                 statement_id, file_sha256, account_id, holder_names_raw,
-                parsed_statement_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                parsed_statement_json, created_at, inbox_mode
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 review_id,
@@ -1393,6 +1396,7 @@ class Repos:
                 holder_names_raw,
                 parsed_statement_json,
                 utc_ts(self._clock.now()),
+                inbox_mode,
             ),
         )
         created = self.get_holder_review(review_id)

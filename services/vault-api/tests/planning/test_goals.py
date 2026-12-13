@@ -176,3 +176,23 @@ def test_debt_payoff_goal_uses_debt_plan_schedule(vault: Vault) -> None:
     assert progress.current_cents == 30_000  # paid down from the 150_000 target
     assert progress.payoff_date == add_months(TODAY, plan.avalanche.months_to_payoff).isoformat()
     assert progress.on_track is True
+
+
+def test_goal_progress_ignores_excluded_person_account(vault: Vault, seed: Any) -> None:
+    from paydar.store.repos import NewPerson, Repos  # noqa: PLC0415
+
+    acct = seed.account(label="HYSA", account_type="savings")
+    seed.statement(acct, period_start="2026-11-01", period_end="2026-11-30", closing_cents=300_000)
+    _create_goal(
+        vault,
+        NewGoal(name="Fund", kind="savings", target_cents=1_000_000, linked_account_id=acct),
+    )
+    with vault.write() as conn:
+        repos = Repos(conn)
+        other = repos.create_person(
+            NewPerson(display_name="Sample Parent", relationship="parent", include_in_totals=False)
+        )
+        repos.link_account_holder(acct, other.person_id, role="primary")
+
+    (progress,) = list_goal_progress(vault, today=TODAY)
+    assert progress.current_cents == 0

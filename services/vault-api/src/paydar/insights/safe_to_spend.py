@@ -17,7 +17,7 @@ from paydar.ledger.models import (
     TxStatus,
 )
 from paydar.ledger.money import user_cents
-from paydar.ledger.splits import SplitLine
+from paydar.ledger.splits import SplitLine, expand_splits
 from paydar.store.people import excluded_account_ids
 from paydar.store.repos import (
     AccountRow,
@@ -659,7 +659,7 @@ def compute_dashboard_insights(
         net_spend_cents = cashflow.net_spend_cents
         by_category = cashflow.by_category
         breakdown = _compute_cashflow_breakdown(
-            effective_lines,
+            list(expand_splits(effective_lines, splits)),
             start=period_start,
             end=period_end,
             include_untrusted=cashflow.includes_untrusted,

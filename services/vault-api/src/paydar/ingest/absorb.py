@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import shutil
@@ -118,7 +119,26 @@ def _archive_and_delete(
     parsed: ParseResult,
     outcome: ImportOutcome,
 ) -> None:
-    file_sha256 = meta.file_sha256
+    _archive_and_delete_log(
+        vault,
+        src,
+        NewIngestionLog(
+            file_sha256=meta.file_sha256,
+            source_name_hint=meta.source_name_hint,
+            file_format=parsed.file_format,
+            parser_id=parsed.parser_id,
+            status="imported",
+            lifecycle="archived",
+            rows_parsed=outcome.rows_parsed,
+            rows_inserted=outcome.rows_inserted,
+            rows_duplicate=outcome.rows_duplicate,
+        ),
+    )
+
+
+def _archive_and_delete_log(vault: Vault, src: Path, base: NewIngestionLog) -> None:
+    """Store ``src`` in the vault (SHA-256 verified), then delete it from the Inbox."""
+    file_sha256 = base.file_sha256
     raw_bytes = src.read_bytes()
     media_type = _media_type_for_path(src)
 
@@ -131,17 +151,8 @@ def _archive_and_delete(
             raise RuntimeError(msg)
 
         repos.upsert_ingestion_log(
-            NewIngestionLog(
-                file_sha256=file_sha256,
-                source_name_hint=meta.source_name_hint,
-                file_format=parsed.file_format,
-                parser_id=parsed.parser_id,
-                status="imported",
-                lifecycle="archived",
-                rows_parsed=outcome.rows_parsed,
-                rows_inserted=outcome.rows_inserted,
-                rows_duplicate=outcome.rows_duplicate,
-                processed_at=utc_ts(datetime.now(tz=UTC)),
+            dataclasses.replace(
+                base, lifecycle="archived", processed_at=utc_ts(datetime.now(tz=UTC))
             )
         )
         vault.append_audit(
@@ -156,17 +167,8 @@ def _archive_and_delete(
     with vault.write() as conn:
         repos = Repos(conn)
         repos.upsert_ingestion_log(
-            NewIngestionLog(
-                file_sha256=file_sha256,
-                source_name_hint=meta.source_name_hint,
-                file_format=parsed.file_format,
-                parser_id=parsed.parser_id,
-                status="imported",
-                lifecycle="deleted",
-                rows_parsed=outcome.rows_parsed,
-                rows_inserted=outcome.rows_inserted,
-                rows_duplicate=outcome.rows_duplicate,
-                processed_at=utc_ts(datetime.now(tz=UTC)),
+            dataclasses.replace(
+                base, lifecycle="deleted", processed_at=utc_ts(datetime.now(tz=UTC))
             )
         )
         vault.append_audit(
@@ -175,6 +177,56 @@ def _archive_and_delete(
             subject_id=file_sha256,
             payload={"lifecycle": "deleted"},
         )
+
+
+def finish_resolved_absorb_file(vault: Vault, paths: PaydarPaths, file_sha256: str) -> None:
+    """After a holder review resolves, give an absorb-mode file the normal absorb lifecycle.
+
+    Archived and deleted when every statement from it reconciled; moved to Needs Attention
+    on a mismatch; left alone while any statement of the file is still parked.
+    """
+    if not paths.inbox.exists():
+        return
+    with vault.read() as conn:
+        repos = Repos(conn)
+        log = repos.get_ingestion_log(file_sha256)
+        statuses = [s.recon_status for s in repos.list_statements() if s.file_sha256 == file_sha256]
+    if log is None or log.status != "imported" or not statuses:
+        return
+    src = next(
+        (
+            p
+            for p in sorted(paths.inbox.rglob("*"))
+            if not _should_skip_inbox_path(p, paths.inbox) and _streaming_sha256(p) == file_sha256
+        ),
+        None,
+    )
+    if src is None:
+        return
+    base = NewIngestionLog(
+        file_sha256=file_sha256,
+        source_name_hint=log.source_name_hint,
+        file_format=log.file_format,
+        parser_id=log.parser_id,
+        status="imported",
+        lifecycle=log.lifecycle,
+        rows_parsed=log.rows_parsed,
+        rows_inserted=log.rows_inserted,
+        rows_duplicate=log.rows_duplicate,
+    )
+    if "mismatch" in statuses:
+        _move_to_needs_attention(src, paths, "recon_mismatch")
+        with vault.write() as conn:
+            Repos(conn).upsert_ingestion_log(
+                dataclasses.replace(
+                    base,
+                    lifecycle="needs_attention",
+                    attention_reason="recon_mismatch",
+                    processed_at=utc_ts(datetime.now(tz=UTC)),
+                )
+            )
+    elif all(status == "reconciled" for status in statuses):
+        _archive_and_delete_log(vault, src, base)
 
 
 def _record_parse_error(
@@ -278,6 +330,7 @@ def scan_and_import_inbox(
             parsed,
             meta,
             auto_create_account=auto_create_account,
+            inbox_mode=mode,
         )
         outcomes.append(outcome)
 

@@ -16,6 +16,7 @@ from paydar.advisor.planner import compute_subscriptions_audit
 from paydar.insights.forecast import compute_forecast, is_internal_transfer
 from paydar.insights.goals import list_goal_progress
 from paydar.insights.safe_to_spend import _latest_statement_by_account
+from paydar.store.people import excluded_account_ids
 from paydar.store.repos import AlertRuleRow, NewAlert, Repos, TransactionRow
 from paydar.store.vault import Vault
 
@@ -94,9 +95,12 @@ def generate_alert_candidates(vault: Vault, *, today: date) -> list[NewAlert]:  
     with vault.read() as conn:
         repos = Repos(conn)
         rules = {kind: effective_rule(repos, kind) for kind in GENERATED_KINDS}
-        accounts = repos.list_accounts(active_only=True)
-        statements = repos.list_statements()
-        transactions = repos.list_transactions()
+        excluded = excluded_account_ids(repos)
+        accounts = [
+            a for a in repos.list_accounts(active_only=True) if a.account_id not in excluded
+        ]
+        statements = [s for s in repos.list_statements() if s.account_id not in excluded]
+        transactions = [t for t in repos.list_transactions() if t.account_id not in excluded]
         transfer_ids = frozenset(
             c.category_id
             for c in repos.list_categories(active_only=False)
