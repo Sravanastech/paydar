@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from paydar_contracts.parse import AccountHint
 
-from paydar.store.repos import AccountRow
+from paydar.store.repos import AccountRow, NewAccount
 
 _LIABILITY_TYPES: frozenset[str] = frozenset({"credit_card", "loan", "mortgage"})
 
@@ -14,6 +14,21 @@ _LIABILITY_TYPES: frozenset[str] = frozenset({"credit_card", "loan", "mortgage"}
 def account_class_for_type(account_type: str) -> str:
     """Return ``'liability'`` for credit_card/loan/mortgage, else ``'asset'``."""
     return "liability" if account_type in _LIABILITY_TYPES else "asset"
+
+
+def new_account_for(
+    display_label: str, institution_key: str, account_type: str, last4: str | None
+) -> NewAccount:
+    """A NewAccount with class and safe-to-spend inclusion worked out from the type."""
+    acct_class = account_class_for_type(account_type)
+    return NewAccount(
+        display_label=display_label,
+        institution_key=institution_key,
+        account_class=acct_class,
+        account_type=account_type,
+        last4=last4,
+        include_in_sts=acct_class == "asset",
+    )
 
 
 def build_display_label(hint: AccountHint) -> str:
@@ -25,10 +40,62 @@ def build_display_label(hint: AccountHint) -> str:
     return f"{inst} {acct_type}"
 
 
+GENERIC_INSTITUTION = "pdf_generic"
+
+
+def can_auto_create(hint: AccountHint, accounts: Sequence[AccountRow]) -> bool:
+    """Whether an unmatched hint is specific enough to create a new account from.
+
+    Not when the type is a parser guess, and not when the card/account number is missing
+    while that bank already has accounts of this type (it could be any of them).
+    """
+    if hint.type_source == "default":
+        return False
+    if hint.last4 is None:
+        return not any(
+            acct.is_active
+            and acct.institution_key == hint.institution_key
+            and acct.account_type == hint.account_type
+            for acct in accounts
+        )
+    return True
+
+
+def _match_guessed_type(
+    hint: AccountHint, active: list[AccountRow]
+) -> tuple[bool, AccountRow | None]:
+    """Rules 0 and 0b for a guessed type; ``(False, None)`` falls through to the rest."""
+    acct_class = account_class_for_type(hint.account_type)
+    if hint.last4 is not None:
+        by_number = [
+            acct
+            for acct in active
+            if acct.institution_key == hint.institution_key
+            and acct.last4 == hint.last4
+            and acct.account_class == acct_class
+        ]
+        return (True, by_number[0]) if len(by_number) == 1 else (False, None)
+    same_bank = [
+        acct
+        for acct in active
+        if acct.institution_key == hint.institution_key
+        and hint.institution_key != GENERIC_INSTITUTION
+        and acct.account_class == acct_class
+    ]
+    return True, same_bank[0] if len(same_bank) == 1 else None
+
+
 def resolve_account(hint: AccountHint, accounts: Sequence[AccountRow]) -> AccountRow | None:
     """Resolve an AccountHint to a unique active AccountRow.
 
     Resolution order:
+    0) If the type is only a parser guess (``type_source == "default"``) and ``last4`` is
+       ``None``: the unique active account of the same class (asset or liability) at that
+       known institution, so the owner's earlier choice is remembered without ever putting a
+       bank statement into a card or loan. Never for ``pdf_generic``, which lumps
+       unrelated unknown banks together.
+    0b) If the type is a guess but ``last4`` is printed: the unique active account at that
+       institution with that ``last4`` and the same class, whatever its type.
     1) Exact ``(institution_key, account_type, last4)`` among active accounts.
     2) If ``hint.last4`` is present: unique active ``(account_type, last4)``
        across institutions.
@@ -36,6 +103,11 @@ def resolve_account(hint: AccountHint, accounts: Sequence[AccountRow]) -> Accoun
     4) Otherwise ``None``.
     """
     active = [acct for acct in accounts if acct.is_active]
+
+    if hint.type_source == "default":
+        decided, acct = _match_guessed_type(hint, active)
+        if decided:
+            return acct
 
     exact = [
         acct

@@ -25,6 +25,7 @@ _LAST4_LEN = 4
 _MAX_DESC_LEN = 500
 _AMOUNT_RE = re.compile(r"^(\d*)(?:\.(\d+))?$")
 
+_LEDGER_ASOF_GRACE_DAYS = 3
 _ACCTTYPE_MAP: dict[str, AccountType] = {
     "CHECKING": "checking",
     "SAVINGS": "savings",
@@ -252,7 +253,20 @@ def _parse_statement_block(
     ledger_scope = _first_block(block, "LEDGERBAL")
     if ledger_scope is not None:
         balamt_raw = _extract_tag(ledger_scope, "BALAMT")
-        if balamt_raw is not None:
+        asof_raw = _extract_tag(ledger_scope, "DTASOF")
+        # Some issuers (e.g. Amex) stamp every download with today's balance. That is
+        # not this period's closing balance, so only trust a balance dated in the period.
+        try:
+            asof = _parse_ofx_date(asof_raw) if asof_raw else None
+            unreadable_asof = False
+        except ValueError:
+            # A date we cannot read: keep the transactions, distrust only this balance.
+            asof, unreadable_asof = None, True
+        in_period = not unreadable_asof and (
+            asof is None
+            or (period_start <= asof and (asof - period_end).days <= _LEDGER_ASOF_GRACE_DAYS)
+        )
+        if balamt_raw is not None and in_period:
             closing_balance_cents = parse_amount_cents(balamt_raw)
             if is_credit_card:
                 closing_balance_cents = -closing_balance_cents

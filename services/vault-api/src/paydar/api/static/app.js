@@ -32,7 +32,12 @@
     chatMessages: [],
     alerts: { items: [], open: false, error: null },
     forecast: { days: 30, data: null, error: null },
-    holderReview: { items: [], error: null },
+    holderReview: { items: [], error: null, loading: true },
+    accountReview: { items: [], accounts: [], error: null, loading: true },
+    // Bumped on lock: a response that arrives after locking is dropped.
+    lockEpoch: 0,
+    // Mode of the last Inbox scan; an assigned file follows it (absorb archives it).
+    lastScanMode: "retain",
     people: [],
     budget: { month: "", mode: null, data: null, error: null, loading: false },
     goals: { items: [], error: null, showArchived: false, editingId: null },
@@ -79,6 +84,9 @@
     forecastThreshold: document.getElementById("forecast-threshold"),
     forecastEvents: document.getElementById("forecast-events"),
     holderReviewSection: document.getElementById("holder-review-section"),
+    accountReviewSection: document.getElementById("account-review-section"),
+    accountReviewStatus: document.getElementById("account-review-status"),
+    accountReviewList: document.getElementById("account-review-list"),
     holderReviewStatus: document.getElementById("holder-review-status"),
     holderReviewList: document.getElementById("holder-review-list"),
     tabBudgets: document.getElementById("tab-budgets"),
@@ -898,7 +906,7 @@
     const categories = (state.review && Array.isArray(state.review.categories)) ? state.review.categories : [];
 
     if (items.length === 0) {
-      els.reviewEmpty.hidden = false;
+      updateInboxZero();
       els.reviewSubtitle.textContent = "All transactions are categorized.";
       state.selectedReviewIndex = 0;
       renderHolderReview();
@@ -2677,6 +2685,7 @@
   async function runInboxScan(mode) {
     if (state.scanning) return;
     state.scanning = true;
+    state.lastScanMode = mode;
     els.btnQuickScan.disabled = true;
     els.btnScanRetain.disabled = true;
     els.btnScanAbsorb.disabled = true;
@@ -3291,10 +3300,216 @@
   }
 
   /* --------------------------------------------------------------------------
+   * Account Review ("Which account is this?")
+   * ------------------------------------------------------------------------ */
+
+  const NEW_ACCOUNT_VALUE = "__new_account__";
+  const ACCOUNT_TYPE_CHOICES = ["checking", "savings", "credit_card", "loan", "mortgage", "cash", "brokerage_cash"];
+
+  async function loadAccountReview() {
+    const epoch = state.lockEpoch;
+    state.accountReview.loading = true;
+    if (state.accountReview.items.length === 0) {
+      renderViewStatus(els.accountReviewStatus, "loading", "Checking statements awaiting an account…");
+    }
+    let next;
+    try {
+      const data = await apiFetch("/api/inbox/awaiting");
+      next = {
+        items: data && Array.isArray(data.items) ? data.items : [],
+        accounts: data && Array.isArray(data.accounts) ? data.accounts : [],
+        error: null,
+      };
+    } catch (err) {
+      next = { items: [], accounts: [], error: err.message || "Could not load statements awaiting an account." };
+    }
+    if (epoch !== state.lockEpoch) return; // locked meanwhile: drop the late answer
+    state.accountReview = { ...next, loading: false };
+    renderAccountReview();
+  }
+
+  function renderAccountReview() {
+    const items = state.accountReview.items;
+    const hasError = Boolean(state.accountReview.error);
+    els.accountReviewSection.hidden = items.length === 0 && !hasError;
+    clearNode(els.accountReviewList);
+    if (hasError) {
+      renderViewStatus(els.accountReviewStatus, "error", state.accountReview.error, loadAccountReview);
+    } else {
+      renderViewStatus(els.accountReviewStatus, null);
+    }
+    updateInboxZero();
+    updateReviewBadge();
+    for (const item of items) {
+      els.accountReviewList.appendChild(buildAccountChoiceCard(item));
+    }
+  }
+
+  // Keep keyboard users in place: next card's account picker, else the section or Inbox Zero.
+  function focusAfterAccountAssign() {
+    const next = els.accountReviewList.querySelector("select");
+    const target = next || (els.reviewEmpty.hidden ? els.accountReviewSection : els.reviewEmpty);
+    if (!target) return;
+    if (!target.hasAttribute("tabindex") && target.tagName !== "SELECT") target.setAttribute("tabindex", "-1");
+    target.focus();
+  }
+
+  function buildAccountChoiceCard(item) {
+    const card = createEl("article", "card holder-card");
+    const headingId = nextUid("acct-choice-title");
+    card.setAttribute("aria-labelledby", headingId);
+
+    const head = createEl("div", "review-meta-row");
+    head.appendChild(createEl("span", "pill pill-amber", "Needs account"));
+    head.appendChild(createEl("span", "pill", formatAccountType(item.institution_key || "unknown")));
+    if (item.last4) head.appendChild(createEl("span", "mono-subtle", `••${item.last4}`));
+    head.appendChild(createEl("span", "mono-subtle", `${item.period_start || "?"} → ${item.period_end || "?"}`));
+    head.appendChild(createEl("span", "mono-subtle", `${Number(item.rows) || 0} transactions`));
+    card.appendChild(head);
+
+    const reason = item.type_is_guess
+      ? "The statement does not say what kind of account this is."
+      : "The card or account number is missing and this bank has more than one.";
+    const title = createEl("h3", "review-merchant", reason);
+    title.id = headingId;
+    card.appendChild(title);
+
+    const controls = createEl("div", "holder-controls");
+    const selId = nextUid("acct-choice");
+    const field = createEl("div", "field");
+    const selLabel = createEl("label", "", "This statement belongs to");
+    selLabel.htmlFor = selId;
+    const select = document.createElement("select");
+    select.id = selId;
+    const ph = document.createElement("option");
+    ph.value = "";
+    ph.textContent = "Choose an account…";
+    select.appendChild(ph);
+    const sameBankFirst = [...state.accountReview.accounts].sort(
+      (a, b) =>
+        Number(b.institution_key === item.institution_key) - Number(a.institution_key === item.institution_key)
+    );
+    for (const acct of sameBankFirst) {
+      const opt = document.createElement("option");
+      opt.value = acct.account_id;
+      const tail = acct.last4 ? ` ••${acct.last4}` : "";
+      opt.textContent = `${acct.display_label} (${formatAccountType(acct.account_type)})${tail}`;
+      select.appendChild(opt);
+    }
+    const newOpt = document.createElement("option");
+    newOpt.value = NEW_ACCOUNT_VALUE;
+    newOpt.textContent = "+ New account…";
+    select.appendChild(newOpt);
+    field.appendChild(selLabel);
+    field.appendChild(select);
+    controls.appendChild(field);
+
+    const newFields = createEl("div", "holder-new-person");
+    newFields.hidden = true;
+    const nameId = nextUid("acct-new-name");
+    const nameField = createEl("div", "field");
+    const nameLabel = createEl("label", "", "Account name");
+    nameLabel.htmlFor = nameId;
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.id = nameId;
+    nameInput.maxLength = 120;
+    nameInput.value = `${formatAccountType(item.institution_key || "Bank")} ${formatAccountType(item.guessed_type || "checking")}`;
+    nameField.appendChild(nameLabel);
+    nameField.appendChild(nameInput);
+
+    const typeId = nextUid("acct-new-type");
+    const typeField = createEl("div", "field");
+    const typeLabel = createEl("label", "", "Account type");
+    typeLabel.htmlFor = typeId;
+    const typeSelect = document.createElement("select");
+    typeSelect.id = typeId;
+    for (const t of ACCOUNT_TYPE_CHOICES) {
+      const opt = document.createElement("option");
+      opt.value = t;
+      opt.textContent = formatAccountType(t);
+      typeSelect.appendChild(opt);
+    }
+    typeSelect.value = item.guessed_type || "checking";
+    typeField.appendChild(typeLabel);
+    typeField.appendChild(typeSelect);
+    newFields.appendChild(nameField);
+    newFields.appendChild(typeField);
+    controls.appendChild(newFields);
+    select.addEventListener("change", () => {
+      newFields.hidden = select.value !== NEW_ACCOUNT_VALUE;
+      if (!newFields.hidden) nameInput.focus();
+    });
+    card.appendChild(controls);
+
+    const error = createEl("div", "alert alert-rose");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    card.appendChild(error);
+
+    const actions = createEl("div", "form-actions");
+    const btn = makeButton("Confirm & Import", "btn btn-primary btn-sm");
+    btn.addEventListener("click", async () => {
+      showAlert(error, "");
+      let body;
+      if (!select.value) {
+        showAlert(error, "Choose an account, or create a new one.");
+        select.focus();
+        return;
+      }
+      if (select.value === NEW_ACCOUNT_VALUE) {
+        const label = nameInput.value.trim();
+        if (!label) {
+          showAlert(error, "Enter a name for the new account.");
+          nameInput.focus();
+          return;
+        }
+        body = { new_account: { display_label: label, account_type: typeSelect.value } };
+      } else {
+        body = { account_id: select.value };
+      }
+      body.inbox_mode = state.lastScanMode;
+      btn.disabled = true;
+      btn.textContent = "Importing…";
+      try {
+        const result = await apiFetch(
+          `/api/inbox/awaiting/${encodeURIComponent(item.file_id)}/assign`,
+          { method: "POST", body }
+        );
+        const inserted = Number(result && result.rows_inserted) || 0;
+        if (result && result.status === "imported") {
+          showToast(`Imported ${inserted} transaction${inserted === 1 ? "" : "s"}.`, "emerald");
+        } else if (result && result.status === "holder_review") {
+          showToast("Placed. Now confirm who this statement belongs to below.", "amber");
+        } else {
+          showToast("Statement was not imported. Check it in Review.", "amber");
+        }
+      } catch (err) {
+        showAlert(error, err.message || "Could not import this statement.");
+        btn.disabled = false;
+        btn.textContent = "Confirm & Import";
+        return;
+      }
+      // The import is done; a failed refresh must not read as a failed import.
+      try {
+        await loadUnlockedData();
+      } catch (err) {
+        showToast("Imported. Refresh the page to see the latest numbers.", "amber");
+      }
+      focusAfterAccountAssign();
+    });
+    actions.appendChild(btn);
+    card.appendChild(actions);
+    return card;
+  }
+
+  /* --------------------------------------------------------------------------
    * Holder Review ("Who is this?")
    * ------------------------------------------------------------------------ */
 
   async function loadHolderReview() {
+    const epoch = state.lockEpoch;
+    state.holderReview.loading = true;
     if (state.holderReview.items.length === 0) {
       renderViewStatus(els.holderReviewStatus, "loading", "Checking statements awaiting review…");
     }
@@ -3310,7 +3525,21 @@
       state.holderReview.items = [];
       state.holderReview.error = err.message || "Could not load statements awaiting review.";
     }
+    if (epoch !== state.lockEpoch) return; // locked meanwhile: drop the late answer
+    state.holderReview.loading = false;
     renderHolderReview();
+  }
+
+  // Inbox Zero only when nothing at all awaits the user and every list loaded fine.
+  function updateInboxZero() {
+    const txItems = state.review && Array.isArray(state.review.items) ? state.review.items : [];
+    const nothingWaits =
+      txItems.length === 0 &&
+      state.holderReview.items.length === 0 &&
+      state.accountReview.items.length === 0;
+    const anyError = Boolean(state.holderReview.error || state.accountReview.error);
+    const anyLoading = state.holderReview.loading || state.accountReview.loading;
+    els.reviewEmpty.hidden = !(nothingWaits && !anyError && !anyLoading);
   }
 
   function renderHolderReview() {
@@ -3323,13 +3552,7 @@
     } else {
       renderViewStatus(els.holderReviewStatus, null);
     }
-    // Inbox Zero only when nothing at all awaits the user.
-    const txItems = state.review && Array.isArray(state.review.items) ? state.review.items : [];
-    if (items.length > 0) {
-      els.reviewEmpty.hidden = true;
-    } else if (txItems.length === 0 && !hasError) {
-      els.reviewEmpty.hidden = false;
-    }
+    updateInboxZero();
     updateReviewBadge();
     for (const item of items) {
       els.holderReviewList.appendChild(buildHolderCard(item));
@@ -3338,7 +3561,7 @@
 
   function updateReviewBadge() {
     const txCount = state.review && Array.isArray(state.review.items) ? state.review.items.length : 0;
-    const total = txCount + state.holderReview.items.length;
+    const total = txCount + state.holderReview.items.length + state.accountReview.items.length;
     els.navReviewBadge.hidden = total === 0;
     els.navReviewBadge.textContent = String(total);
   }
@@ -4390,7 +4613,13 @@
    * ------------------------------------------------------------------------ */
 
   async function loadWave18Extras() {
-    await Promise.all([loadAlerts(), loadForecast(), loadHolderReview(), loadTags()]);
+    await Promise.all([
+      loadAlerts(),
+      loadForecast(),
+      loadHolderReview(),
+      loadAccountReview(),
+      loadTags(),
+    ]);
     if (state.activeTab === "budgets") await loadBudgets();
     else if (state.activeTab === "goals") await loadGoals();
   }
@@ -4405,8 +4634,11 @@
     clearNode(els.forecastEvents);
     els.forecastBody.hidden = true;
     renderViewStatus(els.forecastStatus, null);
-    state.holderReview.items = [];
-    state.holderReview.error = null;
+    state.lockEpoch += 1;
+    state.holderReview = { items: [], error: null, loading: true };
+    state.accountReview = { items: [], accounts: [], error: null, loading: true };
+    clearNode(els.accountReviewList);
+    els.accountReviewSection.hidden = true;
     state.people = [];
     clearNode(els.holderReviewList);
     els.holderReviewSection.hidden = true;

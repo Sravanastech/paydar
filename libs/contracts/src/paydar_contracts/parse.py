@@ -17,6 +17,7 @@ AccountType = Literal[
     "loan",
     "mortgage",
 ]
+AccountTypeSource = Literal["detected", "default"]
 Direction = Literal["inflow", "outflow", "contra_expense", "transfer", "adjustment"]
 TxStatus = Literal["pending", "posted"]
 TransferStatus = Literal["matched", "unmatched", "n_a"]
@@ -79,6 +80,9 @@ class AccountHint(_FrozenModel):
     institution_key: str
     account_type: AccountType
     last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+    # "default": the statement never said what kind of account it is and the parser fell
+    # back to a guess. The importer must not auto-create an account from a guessed type.
+    type_source: AccountTypeSource = "detected"
 
 
 class ParsedRow(_FrozenModel):

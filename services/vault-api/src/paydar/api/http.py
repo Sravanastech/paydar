@@ -35,6 +35,7 @@ from paydar.advisor.transactions import (
     query_transactions,
     update_transaction,
 )
+from paydar.api.routes_inbox import build_inbox_router
 from paydar.api.routes_money import build_money_router
 from paydar.api.routes_people import build_people_router
 from paydar.api.routes_planning import build_planning_router
@@ -43,6 +44,7 @@ from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
 from paydar.crypto.throttle import UnlockThrottled
 from paydar.ingest.absorb import scan_and_import_inbox
+from paydar.ingest.accounts import new_account_for
 from paydar.insights.alerts import refresh_alerts
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.models import AccountClass
@@ -50,7 +52,6 @@ from paydar.ledger.money import user_cents
 from paydar.ops.backup import create_backup
 from paydar.ops.doctor import run_doctor
 from paydar.store.repos import (
-    NewAccount,
     NewManualBalance,
     Repos,
     UpsertPayrollProfile,
@@ -59,7 +60,6 @@ from paydar.store.vault import Vault
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[4] / "parser" / "profiles"
-_LIABILITY_TYPES = frozenset({"credit_card", "loan", "mortgage"})
 _ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".csv", ".ofx", ".qfx"})
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _YEAR_MONTH_LEN = 7
@@ -222,13 +222,15 @@ class _AppState:
         return self.vault
 
 
-def _count_inbox_files(inbox: Path) -> int:
+def _count_inbox_files(inbox: Path, *, skip_suffix: str | None = None) -> int:
     if not inbox.exists():
         return 0
     return sum(
         1
         for p in inbox.rglob("*")
-        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(inbox).parts)
+        if p.is_file()
+        and not any(part.startswith(".") for part in p.relative_to(inbox).parts)
+        and not (skip_suffix and p.name.endswith(skip_suffix))
     )
 
 
@@ -328,11 +330,17 @@ def create_app(  # noqa: PLR0915
     def get_status() -> dict[str, Any]:
         initialized = state.is_initialized()
         unlocked = bool(state.vault is not None and state.vault.is_unlocked)
-        return {
+        status: dict[str, Any] = {
             "initialized": initialized,
             "unlocked": unlocked,
             "inbox_count": _count_inbox_files(paths.inbox),
         }
+        if unlocked:
+            status["paydar_home"] = str(paths.root)
+            status["needs_attention_count"] = _count_inbox_files(
+                paths.needs_attention, skip_suffix=".README.txt"
+            )
+        return status
 
     @api.post("/init")
     def post_init(body: InitBody) -> dict[str, Any]:
@@ -589,18 +597,12 @@ def create_app(  # noqa: PLR0915
     @api.post("/accounts")
     def post_accounts(body: CreateAccountBody) -> dict[str, Any]:
         vault = state.require_unlocked()
-        acct_class = "liability" if body.account_type in _LIABILITY_TYPES else "asset"
         try:
             with vault.write() as conn:
                 repos = Repos(conn)
                 acct = repos.create_account(
-                    NewAccount(
-                        display_label=body.display_label,
-                        institution_key=body.institution_key,
-                        account_class=acct_class,
-                        account_type=body.account_type,
-                        last4=body.last4,
-                        include_in_sts=acct_class == "asset",
+                    new_account_for(
+                        body.display_label, body.institution_key, body.account_type, body.last4
                     )
                 )
         except VaultLocked as exc:
@@ -1081,6 +1083,7 @@ def create_app(  # noqa: PLR0915
         }
 
     api.include_router(build_money_router(state.require_unlocked))
+    api.include_router(build_inbox_router(state.require_unlocked, paths, resolved_profiles_dir))
     api.include_router(build_people_router(state.require_unlocked, paths))
     api.include_router(build_planning_router(state.require_unlocked))
     # `/api/v1` is the stable contract; `/api/*` is a hidden alias kept for one release.

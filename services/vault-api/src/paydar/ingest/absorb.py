@@ -73,7 +73,8 @@ def _should_skip_inbox_path(path: Path, inbox_root: Path) -> bool:
     return path.suffix.lower() in _IGNORED_SUFFIXES
 
 
-def _streaming_sha256(path: Path) -> str:
+def sha256_of(path: Path) -> str:
+    """SHA-256 of a file, read in chunks."""
     hasher = hashlib.sha256()
     with path.open("rb") as handle:
         while True:
@@ -82,6 +83,52 @@ def _streaming_sha256(path: Path) -> str:
                 break
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def statement_files(root: Path) -> list[Path]:
+    """Every file under ``root`` that a scan would consider, in a stable order."""
+    if not root.exists():
+        return []
+    return [p for p in sorted(root.rglob("*")) if not _should_skip_inbox_path(p, root)]
+
+
+def files_by_sha(
+    root: Path, wanted: set[str], *, folders: set[str] | None = None
+) -> dict[str, Path]:
+    """Find the files under ``root`` whose SHA-256 is in ``wanted`` (first copy wins).
+
+    ``folders`` limits the search to those top-level folders. Stops once all are found.
+    """
+    found: dict[str, Path] = {}
+    if not wanted:
+        return found
+    for path in statement_files(root):
+        if folders is not None and top_folder(path, root) not in folders:
+            continue
+        sha = sha256_of(path)
+        if sha in wanted and sha not in found:
+            found[sha] = path
+            if len(found) == len(wanted):
+                break
+    return found
+
+
+def top_folder(path: Path, root: Path) -> str:
+    """The first folder under ``root`` holding ``path``; ``""`` for a loose file."""
+    rel = path.relative_to(root)
+    return rel.parts[0] if len(rel.parts) > 1 else ""
+
+
+def file_meta(path: Path, sha256: str, *, name_hint: str | None = None) -> FileMeta:
+    """FileMeta for a file on disk, detected now."""
+    stat = path.stat()
+    return FileMeta(
+        file_sha256=sha256,
+        source_name_hint=name_hint or path.name,
+        size_bytes=stat.st_size,
+        file_mtime=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
+        detected_at=datetime.now(tz=UTC),
+    )
 
 
 def _media_type_for_path(path: Path) -> str:
@@ -193,14 +240,7 @@ def finish_resolved_absorb_file(vault: Vault, paths: PaydarPaths, file_sha256: s
         statuses = [s.recon_status for s in repos.list_statements() if s.file_sha256 == file_sha256]
     if log is None or log.status != "imported" or not statuses:
         return
-    src = next(
-        (
-            p
-            for p in sorted(paths.inbox.rglob("*"))
-            if not _should_skip_inbox_path(p, paths.inbox) and _streaming_sha256(p) == file_sha256
-        ),
-        None,
-    )
+    src = files_by_sha(paths.inbox, {file_sha256}).get(file_sha256)
     if src is None:
         return
     base = NewIngestionLog(
@@ -291,21 +331,12 @@ def scan_and_import_inbox(
     if not paths.inbox.exists():
         return []
 
-    candidates = [
-        p for p in sorted(paths.inbox.rglob("*")) if not _should_skip_inbox_path(p, paths.inbox)
-    ]
+    candidates = statement_files(paths.inbox)
 
     outcomes: list[ImportOutcome] = []
     for path in candidates:
-        file_sha256 = _streaming_sha256(path)
-        stat = path.stat()
-        meta = FileMeta(
-            file_sha256=file_sha256,
-            source_name_hint=path.name,
-            size_bytes=stat.st_size,
-            file_mtime=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
-            detected_at=datetime.now(tz=UTC),
-        )
+        file_sha256 = sha256_of(path)
+        meta = file_meta(path, file_sha256)
 
         parsed = parse_file(
             path,

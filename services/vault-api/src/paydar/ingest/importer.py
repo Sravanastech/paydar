@@ -31,8 +31,9 @@ from paydar_contracts.parse import (
 from paydar_parser.worker import parse_file
 
 from paydar.ingest.accounts import (
-    account_class_for_type,
     build_display_label,
+    can_auto_create,
+    new_account_for,
     resolve_account,
 )
 from paydar.ingest.holders import link_holders, resolve_holder_names
@@ -59,7 +60,6 @@ from paydar.ledger.transfers import classify_direction, detect_transfer_pattern,
 from paydar.logs import log_event
 from paydar.store.repos import (
     AccountRow,
-    NewAccount,
     NewAlert,
     NewIngestionLog,
     NewStatement,
@@ -458,7 +458,7 @@ def _already_handled(repos: Repos, file_sha256: str, total_rows: int) -> ImportO
     return None
 
 
-def import_parsed(  # noqa: PLR0913, PLR0915
+def import_parsed(  # noqa: PLR0913
     vault: Vault,
     parsed: ParseResult,
     meta: FileMeta,
@@ -467,8 +467,14 @@ def import_parsed(  # noqa: PLR0913, PLR0915
     categorizer: CategorizerFn | None = None,
     raw_bytes: bytes | None = None,
     inbox_mode: InboxMode | None = None,
+    force_account_id: str | None = None,
 ) -> ImportOutcome:
-    """Import a parsed statement bundle into the vault with reconciliation, dedupe, and transfers."""
+    """Import a parsed statement bundle into the vault with reconciliation, dedupe, and transfers.
+
+    ``force_account_id`` is the owner's answer to "which account is this?". It wins over
+    Paydar's own guess; only a statement whose printed account number matches another
+    account keeps that match (a multi-account statement names each of its accounts).
+    """
     total_rows = sum(len(s.rows) for s in parsed.statements)
 
     with vault.read() as conn:
@@ -476,141 +482,166 @@ def import_parsed(  # noqa: PLR0913, PLR0915
     if done is not None:
         return done
 
+    with vault.write() as conn:
+        return import_parsed_in(
+            vault,
+            conn,
+            parsed,
+            meta,
+            auto_create_account=auto_create_account,
+            categorizer=categorizer,
+            raw_bytes=raw_bytes,
+            inbox_mode=inbox_mode,
+            force_account_id=force_account_id,
+        )
+
+
+def import_parsed_in(  # noqa: PLR0913
+    vault: Vault,
+    conn: sqlite3.Connection,
+    parsed: ParseResult,
+    meta: FileMeta,
+    *,
+    auto_create_account: bool = False,
+    categorizer: CategorizerFn | None = None,
+    raw_bytes: bytes | None = None,
+    inbox_mode: InboxMode | None = None,
+    force_account_id: str | None = None,
+) -> ImportOutcome:
+    """``import_parsed`` inside a write transaction the caller owns (nothing commits here)."""
+    total_rows = sum(len(s.rows) for s in parsed.statements)
     now_iso = utc_ts(datetime.now(UTC))
     statement_ids: list[str] = []
     recon_statuses: list[ReconStatus] = []
     rows_parsed = 0
     rows_inserted = 0
     rows_duplicate = 0
+    repos = Repos(conn)
+    # Re-check under the write lock: a concurrent scan may have imported or parked it.
+    done = _already_handled(repos, parsed.file_sha256, total_rows)
+    if done is not None:
+        return done
+    accounts = repos.list_accounts(active_only=True)
+    # Looked up among all accounts: re-import may return history to an account now closed.
+    forced = repos.get_account(force_account_id) if force_account_id is not None else None
+    resolved_pairs: list[tuple[int, AccountRow]] = []
 
-    with vault.write() as conn:
-        repos = Repos(conn)
-        # Re-check under the write lock: a concurrent scan may have imported or parked it.
-        done = _already_handled(repos, parsed.file_sha256, total_rows)
-        if done is not None:
-            return done
-        accounts = repos.list_accounts(active_only=True)
-        resolved_pairs: list[tuple[int, AccountRow]] = []
-
-        for idx, stmt in enumerate(parsed.statements):
-            acct = resolve_account(stmt.account_hint, accounts)
-            if acct is None and auto_create_account:
-                acct_class = account_class_for_type(stmt.account_hint.account_type)
-                acct = repos.create_account(
-                    NewAccount(
-                        display_label=build_display_label(stmt.account_hint),
-                        institution_key=stmt.account_hint.institution_key,
-                        account_class=acct_class,
-                        account_type=stmt.account_hint.account_type,
-                        last4=stmt.account_hint.last4,
-                        include_in_sts=acct_class == "asset",
-                    )
+    for idx, stmt in enumerate(parsed.statements):
+        acct = resolve_account(stmt.account_hint, accounts)
+        if forced is not None and (acct is None or stmt.account_hint.last4 is None):
+            acct = forced
+        if acct is None and auto_create_account and can_auto_create(stmt.account_hint, accounts):
+            hint = stmt.account_hint
+            acct = repos.create_account(
+                new_account_for(
+                    build_display_label(hint), hint.institution_key, hint.account_type, hint.last4
                 )
-                accounts.append(acct)
-            if acct is None:
-                repos.upsert_ingestion_log(
-                    NewIngestionLog(
-                        file_sha256=parsed.file_sha256,
-                        source_name_hint=meta.source_name_hint,
-                        file_format=parsed.file_format,
-                        parser_id=parsed.parser_id,
-                        status="awaiting_account",
-                        lifecycle="parsed",
-                        rows_parsed=total_rows,
-                    )
-                )
-                return ImportOutcome(
+            )
+            accounts.append(acct)
+        if acct is None:
+            repos.upsert_ingestion_log(
+                NewIngestionLog(
                     file_sha256=parsed.file_sha256,
+                    source_name_hint=meta.source_name_hint,
+                    file_format=parsed.file_format,
+                    parser_id=parsed.parser_id,
                     status="awaiting_account",
-                    statement_ids=[],
+                    lifecycle="parsed",
                     rows_parsed=total_rows,
-                    rows_inserted=0,
-                    rows_duplicate=0,
-                    recon_statuses=[],
                 )
-            resolved_pairs.append((idx, acct))
-
-        repos.upsert_ingestion_log(
-            NewIngestionLog(
-                file_sha256=parsed.file_sha256,
-                source_name_hint=meta.source_name_hint,
-                file_format=parsed.file_format,
-                parser_id=parsed.parser_id,
-                status="pending",
-                lifecycle="parsed",
             )
+            return ImportOutcome(
+                file_sha256=parsed.file_sha256,
+                status="awaiting_account",
+                statement_ids=[],
+                rows_parsed=total_rows,
+                rows_inserted=0,
+                rows_duplicate=0,
+                recon_statuses=[],
+            )
+        resolved_pairs.append((idx, acct))
+
+    repos.upsert_ingestion_log(
+        NewIngestionLog(
+            file_sha256=parsed.file_sha256,
+            source_name_hint=meta.source_name_hint,
+            file_format=parsed.file_format,
+            parser_id=parsed.parser_id,
+            status="pending",
+            lifecycle="parsed",
         )
+    )
 
-        if raw_bytes is not None:
-            media_type = _MEDIA_TYPE_BY_FORMAT.get(parsed.file_format, "application/octet-stream")
-            repos.put_statement_file(parsed.file_sha256, media_type, raw_bytes)
+    if raw_bytes is not None:
+        media_type = _MEDIA_TYPE_BY_FORMAT.get(parsed.file_format, "application/octet-stream")
+        repos.put_statement_file(parsed.file_sha256, media_type, raw_bytes)
 
-        parked_ids: list[str] = []
-        for idx, acct in resolved_pairs:
-            stmt = parsed.statements[idx]
-            if stmt.holder_names_hint:
-                resolution = resolve_holder_names(repos, stmt.holder_names_hint)
-                if resolution.unknown_names:
-                    parked_ids.append(
-                        _park_statement(
-                            vault,
-                            conn,
-                            repos,
-                            stmt,
-                            acct,
-                            file_sha256=parsed.file_sha256,
-                            inbox_mode=inbox_mode,
-                        )
+    parked_ids: list[str] = []
+    for idx, acct in resolved_pairs:
+        stmt = parsed.statements[idx]
+        if stmt.holder_names_hint:
+            resolution = resolve_holder_names(repos, stmt.holder_names_hint)
+            if resolution.unknown_names:
+                parked_ids.append(
+                    _park_statement(
+                        vault,
+                        conn,
+                        repos,
+                        stmt,
+                        acct,
+                        file_sha256=parsed.file_sha256,
+                        inbox_mode=inbox_mode,
                     )
-                    continue
-                link_holders(repos, acct.account_id, resolution)
-            result = _import_statement(
-                vault,
-                conn,
-                repos,
-                stmt,
-                acct,
-                file_sha256=parsed.file_sha256,
-                categorizer=categorizer,
-            )
-            statement_ids.append(result.statement_id)
-            recon_statuses.append(result.recon_status)
-            rows_parsed += result.rows_parsed
-            rows_inserted += result.rows_inserted
-            rows_duplicate += result.rows_duplicate
-        _reconcile_transfers_in_db(repos)
-
-        final_status: IngestStatus = "holder_review" if parked_ids else "imported"
-        if raw_bytes is not None:
-            lifecycle: Lifecycle = "archived"
-        else:
-            lifecycle = "parsed" if parked_ids else "imported"
-        repos.upsert_ingestion_log(
-            NewIngestionLog(
-                file_sha256=parsed.file_sha256,
-                source_name_hint=meta.source_name_hint,
-                file_format=parsed.file_format,
-                parser_id=parsed.parser_id,
-                status=final_status,
-                lifecycle=lifecycle,
-                rows_parsed=rows_parsed,
-                rows_inserted=rows_inserted,
-                rows_duplicate=rows_duplicate,
-                processed_at=now_iso,
-            )
-        )
-        vault.append_audit(
+                )
+                continue
+            link_holders(repos, acct.account_id, resolution)
+        result = _import_statement(
+            vault,
             conn,
-            "file_imported",
-            subject_id=parsed.file_sha256,
-            payload={
-                "rows_parsed": rows_parsed,
-                "rows_inserted": rows_inserted,
-                "rows_duplicate": rows_duplicate,
-                "statements": len(statement_ids),
-                "statements_parked": len(parked_ids),
-            },
+            repos,
+            stmt,
+            acct,
+            file_sha256=parsed.file_sha256,
+            categorizer=categorizer,
         )
+        statement_ids.append(result.statement_id)
+        recon_statuses.append(result.recon_status)
+        rows_parsed += result.rows_parsed
+        rows_inserted += result.rows_inserted
+        rows_duplicate += result.rows_duplicate
+    _reconcile_transfers_in_db(repos)
+
+    final_status: IngestStatus = "holder_review" if parked_ids else "imported"
+    if raw_bytes is not None:
+        lifecycle: Lifecycle = "archived"
+    else:
+        lifecycle = "parsed" if parked_ids else "imported"
+    repos.upsert_ingestion_log(
+        NewIngestionLog(
+            file_sha256=parsed.file_sha256,
+            source_name_hint=meta.source_name_hint,
+            file_format=parsed.file_format,
+            parser_id=parsed.parser_id,
+            status=final_status,
+            lifecycle=lifecycle,
+            rows_parsed=rows_parsed,
+            rows_inserted=rows_inserted,
+            rows_duplicate=rows_duplicate,
+            processed_at=now_iso,
+        )
+    )
+    vault.append_audit(
+        conn,
+        "file_imported",
+        subject_id=parsed.file_sha256,
+        payload={
+            "rows_parsed": rows_parsed,
+            "rows_inserted": rows_inserted,
+            "rows_duplicate": rows_duplicate,
+            "statements": len(statement_ids),
+            "statements_parked": len(parked_ids),
+        },
+    )
 
     return ImportOutcome(
         file_sha256=parsed.file_sha256,

@@ -302,3 +302,46 @@ def test_ofx_unclosed_tags_parse_in_linear_time(tag: str) -> None:
         pass
     # Quadratic parsing took minutes on this input; 3 s tolerates CI and agent CPU contention.
     assert time.perf_counter() - started < 3.0
+
+
+def _cc_qfx(dtasof: str) -> bytes:
+    return (
+        b"OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n\n<OFX>\n"
+        b"<SIGNONMSGSRSV1><SONRS><FI><ORG>AMEX\n</FI></SONRS></SIGNONMSGSRSV1>\n"
+        b"<CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS>\n"
+        b"<CCACCTFROM><ACCTID>XXXXXXXXXXX31005\n</CCACCTFROM>\n"
+        b"<BANKTRANLIST>\n<DTSTART>20260701000000\n<DTEND>20260731000000\n"
+        b"<STMTTRN>\n<TRNTYPE>DEBIT\n<DTPOSTED>20260710000000\n<TRNAMT>-25.00\n"
+        b"<FITID>A1\n<NAME>CAFE\n</STMTTRN>\n</BANKTRANLIST>\n"
+        b"<LEDGERBAL><BALAMT>-400.00\n<DTASOF>" + dtasof.encode() + b"\n</LEDGERBAL>\n"
+        b"</CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1>\n</OFX>\n"
+    )
+
+
+def test_qfx_ledger_balance_as_of_download_day_is_not_the_statement_closing() -> None:
+    later = parse_ofx(_cc_qfx("20261214120000"), job_id="q", file_sha256="x", name_hint="a.qfx")
+    assert later.statements[0].closing_balance_cents is None
+    assert later.statements[0].balance_source == "none"
+    at_end = parse_ofx(_cc_qfx("20260731120000"), job_id="q", file_sha256="y", name_hint="a.qfx")
+    assert at_end.statements[0].closing_balance_cents == 40_000
+
+
+@pytest.mark.parametrize(
+    ("dtasof", "trusted"),
+    [
+        ("20260630120000", False),  # before the period
+        ("20260701000000", True),  # first day
+        ("20260803235959", True),  # last grace day (end + 3)
+        ("20260804000000", False),  # one day past the grace
+    ],
+)
+def test_qfx_ledger_balance_grace_window_edges(dtasof: str, trusted: bool) -> None:
+    res = parse_ofx(_cc_qfx(dtasof), job_id="q", file_sha256="z", name_hint="a.qfx")
+    assert (res.statements[0].closing_balance_cents is not None) is trusted
+
+
+def test_qfx_unreadable_ledger_date_keeps_rows_and_drops_only_the_balance() -> None:
+    res = parse_ofx(_cc_qfx("N/A"), job_id="q", file_sha256="w", name_hint="a.qfx")
+    stmt = res.statements[0]
+    assert len(stmt.rows) == 1
+    assert stmt.closing_balance_cents is None

@@ -111,6 +111,45 @@
         "title": "AskBody",
         "type": "object"
       },
+      "AssignBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "inbox_mode": {
+            "default": "retain",
+            "enum": [
+              "absorb",
+              "retain"
+            ],
+            "title": "Inbox Mode",
+            "type": "string"
+          },
+          "new_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewAccountChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "AssignBody",
+        "type": "object"
+      },
       "BudgetAssignBody": {
         "additionalProperties": false,
         "properties": {
@@ -682,6 +721,36 @@
           "balance_cents"
         ],
         "title": "ManualBalanceBody",
+        "type": "object"
+      },
+      "NewAccountChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "account_type": {
+            "enum": [
+              "checking",
+              "savings",
+              "cash",
+              "brokerage_cash",
+              "credit_card",
+              "loan",
+              "mortgage"
+            ],
+            "title": "Account Type",
+            "type": "string"
+          },
+          "display_label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Display Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_label",
+          "account_type"
+        ],
+        "title": "NewAccountChoice",
         "type": "object"
       },
       "PassphraseBody": {
@@ -2438,6 +2507,82 @@
           }
         },
         "summary": "Post Resolve Holder"
+      }
+    },
+    "/api/v1/inbox/awaiting": {
+      "get": {
+        "operationId": "get_awaiting_api_v1_inbox_awaiting_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Awaiting Api V1 Inbox Awaiting Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "423": {
+            "description": "Vault is locked"
+          }
+        },
+        "summary": "Get Awaiting"
+      }
+    },
+    "/api/v1/inbox/awaiting/{file_id}/assign": {
+      "post": {
+        "operationId": "post_assign_api_v1_inbox_awaiting__file_id__assign_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Assign Api V1 Inbox Awaiting  File Id  Assign Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such file awaiting an account, or account not found"
+          },
+          "409": {
+            "description": "Account closed, or the file could not be placed in it"
+          },
+          "422": {
+            "description": "Give exactly one of account_id or new_account"
+          },
+          "423": {
+            "description": "Vault is locked"
+          }
+        },
+        "summary": "Post Assign"
       }
     },
     "/api/v1/inbox/scan": {
