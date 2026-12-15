@@ -21,6 +21,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy -p paydar -p paydar_contracts -p paydar_fixtures -p paydar_eval
       - run: uv run lint-imports
+      - name: Ask Paydar eval gate (golden questions must all be right)
+        run: uv run pytest -q -p no:cacheprovider services/vault-api/tests/advisor/test_ask_eval.py
       - run: uv run pytest -p no:cacheprovider
       - run: uv export --frozen --no-emit-workspace --format requirements-txt > "$RUNNER_TEMP/req.txt"
       - run: uv run pip-audit --strict --disable-pip -r "$RUNNER_TEMP/req.txt"

@@ -1,0 +1,28 @@
+{
+  "about": "Ask Paydar golden set: a fixed made-up ledger and questions with the exact rows and totals a correct answer must use. CI fails if any case is wrong.",
+  "ledger": [
+    {"id": "t01", "date": "2026-10-02", "merchant": "starbucks", "desc": "STARBUCKS #1234", "cents": -575, "cat": "coffee_bars"},
+    {"id": "t02", "date": "2026-10-09", "merchant": "blue bottle coffee", "desc": "BLUE BOTTLE COFFEE", "cents": -650, "cat": "coffee_bars"},
+    {"id": "t03", "date": "2026-10-12", "merchant": "olive garden", "desc": "OLIVE GARDEN 88", "cents": -4820, "cat": "restaurants_dining"},
+    {"id": "t04", "date": "2026-10-15", "merchant": "netflix", "desc": "NETFLIX.COM", "cents": -1549, "cat": "ent_streaming"},
+    {"id": "t05", "date": "2026-10-20", "merchant": "whole foods", "desc": "WHOLE FOODS MKT", "cents": -8840, "cat": "groceries"},
+    {"id": "t06", "date": "2026-10-31", "merchant": "acme payroll", "desc": "ACME PAYROLL", "cents": 350000, "cat": "salary"},
+    {"id": "t07", "date": "2026-11-03", "merchant": "starbucks", "desc": "STARBUCKS #1234", "cents": -610, "cat": "coffee_bars"},
+    {"id": "t08", "date": "2026-11-05", "merchant": "doordash", "desc": "DOORDASH*THAI", "cents": -3215, "cat": "food_delivery"},
+    {"id": "t09", "date": "2026-11-15", "merchant": "netflix", "desc": "NETFLIX.COM", "cents": -1549, "cat": "ent_streaming"},
+    {"id": "t10", "date": "2026-11-16", "merchant": "github", "desc": "GITHUB INC", "cents": -400, "cat": "sub_software_cloud"},
+    {"id": "t11", "date": "2026-11-18", "merchant": "whole foods", "desc": "WHOLE FOODS MKT", "cents": -9120, "cat": "groceries"},
+    {"id": "t12", "date": "2026-11-20", "merchant": "transfer to savings", "desc": "TRANSFER TO SAVINGS", "cents": -50000, "cat": "internal_transfer"},
+    {"id": "t13", "date": "2026-11-30", "merchant": "acme payroll", "desc": "ACME PAYROLL", "cents": 350000, "cat": "salary"}
+  ],
+  "cases": [
+    {"q": "How much did I spend on coffee?", "rows": ["t01", "t02", "t07"], "spent": 1835},
+    {"q": "coffee last month", "rows": ["t01", "t02"], "spent": 1225},
+    {"q": "How much on coffee this month?", "rows": ["t07"], "spent": 610},
+    {"q": "What did I spend eating out?", "rows": ["t01", "t02", "t03", "t07", "t08"], "spent": 9870},
+    {"q": "subscriptions", "rows": ["t04", "t09", "t10"], "spent": 3498},
+    {"q": "How much at Whole Foods?", "rows": ["t05", "t11"], "spent": 17960},
+    {"q": "netflix this month", "rows": ["t09"], "spent": 1549},
+    {"q": "everything this month", "rows": ["t07", "t08", "t09", "t10", "t11", "t13"], "spent": 14894}
+  ]
+}
