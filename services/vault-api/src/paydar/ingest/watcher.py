@@ -64,10 +64,10 @@ class InboxWatcher:
         self._previous = current
         if not settled or not current or current == self._scanned:
             return False
+        # Remember the Inbox as it was before the scan: a file that lands mid-scan still
+        # differs next tick, and a scan that fails waits for the Inbox to change.
+        self._scanned = current
         self._scan()
-        # Files the scan moved or archived change the Inbox; remember what it left.
-        self._scanned = inbox_signature(self._inbox)
-        self._previous = self._scanned
         return True
 
     def _run(self) -> None:

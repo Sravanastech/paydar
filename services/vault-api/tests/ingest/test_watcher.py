@@ -56,3 +56,39 @@ def test_no_watcher_unless_asked(tmp_path: Path) -> None:
     paths = PaydarPaths(tmp_path / "home")
     paths.ensure_layout()
     assert getattr(create_app(paths, kdf=KdfParams.TEST).state, "inbox_watcher", None) is None
+
+
+def test_a_file_that_lands_during_a_scan_is_scanned_next(tmp_path: Path) -> None:
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    scans: list[list[str]] = []
+
+    def scan() -> None:
+        scans.append(sorted(p.name for p in inbox.iterdir()))
+        if len(scans) == 1:
+            (inbox / "b.ofx").write_bytes(b"arrived mid-scan")
+
+    watcher = InboxWatcher(inbox, interval_s=1, ready=lambda: True, scan=scan)
+    (inbox / "a.ofx").write_bytes(b"one")
+    for _ in range(4):
+        watcher.tick()
+    assert scans == [["a.ofx"], ["a.ofx", "b.ofx"]]
+
+
+def test_a_failing_scan_is_not_retried_until_the_inbox_changes(tmp_path: Path) -> None:
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    calls: list[int] = []
+
+    def scan() -> None:
+        calls.append(1)
+        raise RuntimeError("parser crashed")
+
+    watcher = InboxWatcher(inbox, interval_s=1, ready=lambda: True, scan=scan)
+    (inbox / "a.ofx").write_bytes(b"one")
+    for _ in range(5):
+        try:
+            watcher.tick()
+        except RuntimeError:
+            pass
+    assert calls == [1]
