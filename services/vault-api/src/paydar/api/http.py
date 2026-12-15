@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from paydar_contracts.folder import PaydarPaths
 from paydar_contracts.parse import AccountType, InboxMode
@@ -49,6 +49,7 @@ from paydar.ingest.accounts import new_account_for
 from paydar.insights.alerts import refresh_alerts
 from paydar.insights.investments import latest_investments
 from paydar.insights.safe_to_spend import compute_dashboard_insights
+from paydar.insights.trends import cash_flow_history, net_worth_history
 from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
 from paydar.logs import log_event
@@ -672,6 +673,14 @@ def create_app(  # noqa: PLR0915
             "data_check": (
                 {"status": check.status, "counts": check.counts()} if check is not None else None
             ),
+        }
+
+    @api.get("/trends", responses={423: {"description": "Vault is locked"}})
+    def get_trends(months: int = Query(default=12, ge=1, le=36)) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        return {
+            "net_worth": [dataclasses.asdict(p) for p in net_worth_history(vault, months=months)],
+            "cash_flow": [dataclasses.asdict(p) for p in cash_flow_history(vault, months=months)],
         }
 
     @api.get("/investments", responses={423: {"description": "Vault is locked"}})

@@ -3670,6 +3670,53 @@
         "summary": "Put Transaction Tags"
       }
     },
+    "/api/v1/trends": {
+      "get": {
+        "operationId": "get_trends_api_v1_trends_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "months",
+            "required": false,
+            "schema": {
+              "default": 12,
+              "maximum": 36,
+              "minimum": 1,
+              "title": "Months",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Trends Api V1 Trends Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "423": {
+            "description": "Vault is locked"
+          }
+        },
+        "summary": "Get Trends"
+      }
+    },
     "/api/v1/unlock": {
       "post": {
         "operationId": "post_unlock_api_v1_unlock_post",
