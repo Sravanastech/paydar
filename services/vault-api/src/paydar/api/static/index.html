@@ -281,6 +281,22 @@
             <ul id="data-check-issues" class="forecast-events"></ul>
           </div>
 
+          <!-- SaveTrack export -->
+          <div class="card panel-card">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">SaveTrack</h2>
+                <span id="savetrack-status" class="mono-subtle">Month-end balances into a dated copy of your SaveTrack template.</span>
+              </div>
+              <button id="savetrack-run" type="button" class="btn btn-primary" hidden>Update SaveTrack</button>
+            </div>
+            <form id="savetrack-form" class="savetrack-form" hidden>
+              <label for="savetrack-path" class="mono-subtle">Template file (full path to the .xlsx)</label>
+              <input id="savetrack-path" type="text" autocomplete="off" spellcheck="false" placeholder="/Users/you/Documents/savetrack-template.xlsx" required>
+              <button type="submit" class="btn btn-ghost">Use this template</button>
+            </form>
+          </div>
+
           <!-- Summary Strip -->
           <div class="kpi-strip">
             <div class="card kpi-card">

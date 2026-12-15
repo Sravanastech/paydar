@@ -2517,3 +2517,20 @@ input[aria-invalid="true"] {
     min-width: 110px;
   }
 }
+
+.savetrack-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.savetrack-form label {
+  flex-basis: 100%;
+}
+
+.savetrack-form input {
+  flex: 1 1 320px;
+  min-width: 0;
+}

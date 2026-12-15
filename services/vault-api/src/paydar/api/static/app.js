@@ -84,6 +84,10 @@
     forecastThreshold: document.getElementById("forecast-threshold"),
     forecastEvents: document.getElementById("forecast-events"),
     dataCheckPill: document.getElementById("data-check-pill"),
+    saveTrackStatus: document.getElementById("savetrack-status"),
+    saveTrackRun: document.getElementById("savetrack-run"),
+    saveTrackForm: document.getElementById("savetrack-form"),
+    saveTrackPath: document.getElementById("savetrack-path"),
     dataCheckIssues: document.getElementById("data-check-issues"),
     holderReviewSection: document.getElementById("holder-review-section"),
     accountReviewSection: document.getElementById("account-review-section"),
@@ -691,6 +695,52 @@
     return out;
   }
 
+  // SaveTrack: pick the template once, then one click writes a dated, filled copy next to it.
+  function renderSaveTrack(info) {
+    const name = info && info.template_name;
+    els.saveTrackRun.hidden = !name;
+    els.saveTrackForm.hidden = Boolean(name);
+    els.saveTrackStatus.textContent = name
+      ? `Template: ${name}. Each update saves a new dated copy next to it.`
+      : "Month-end balances into a dated copy of your SaveTrack template. Choose the template once.";
+  }
+
+  async function loadSaveTrack() {
+    renderSaveTrack(await apiFetch("/api/savetrack").catch(() => null));
+  }
+
+  async function runSaveTrack() {
+    els.saveTrackRun.disabled = true;
+    try {
+      const out = await apiFetch("/api/savetrack", { method: "POST" });
+      const warn = out.values_from_failed_math
+        ? ` ${out.values_from_failed_math} value(s) come from statements whose math failed.`
+        : "";
+      showToast(`Saved ${out.filename} (${out.months_filled} month(s)).${warn}`, warn ? "amber" : "emerald");
+    } catch (err) {
+      showToast(err.message, "rose");
+    } finally {
+      els.saveTrackRun.disabled = false;
+    }
+  }
+
+  async function setSaveTrackTemplate(event) {
+    event.preventDefault();
+    try {
+      const info = await apiFetch("/api/savetrack", {
+        method: "PUT",
+        body: { template_path: els.saveTrackPath.value.trim() },
+      });
+      renderSaveTrack(info);
+      showToast(`SaveTrack template set: ${info.template_name}`, "emerald");
+    } catch (err) {
+      showToast(err.message, "rose");
+    }
+  }
+
+  els.saveTrackRun.addEventListener("click", runSaveTrack);
+  els.saveTrackForm.addEventListener("submit", setSaveTrackTemplate);
+
   function renderDataCheck() {
     const dc = state.dataCheck;
     clearNode(els.dataCheckIssues);
@@ -725,6 +775,7 @@
     const d = state.dashboard;
     if (!d) return;
     renderDataCheck();
+    loadSaveTrack();
 
     // Hero Safe-to-Spend
     els.heroSafeAmount.textContent = formatCents(d.safe_to_spend_cents);
