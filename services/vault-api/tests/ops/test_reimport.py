@@ -511,3 +511,28 @@ def test_cli_refuses_while_serve_lock_is_held(
     assert "Close it first" in capsys.readouterr().err
     lock.write_text("999999999", encoding="utf-8")  # crashed long ago
     assert cli._serve_lock_held(paths) is False
+
+
+def test_saved_merchant_rule_categorizes_on_import_and_reimport(tmp_path: Path) -> None:
+    vault, paths = _setup(tmp_path)
+    try:
+        grocer = _tx(vault, "GROCER")
+        assert grocer["needs_review"] in (True, 1)  # no rule yet
+        apply_correction_and_learn(vault, grocer["tx_id"], "groceries", create_rule=True)
+        # Forget the owner's own review so only the rule can categorize the rebuilt row.
+        with vault.write() as conn:
+            conn.execute(
+                "UPDATE transactions SET categorization_source = 'uncategorized', "
+                "category_id = 'uncategorized', needs_review = 1 WHERE tx_id = ?",
+                (grocer["tx_id"],),
+            )
+
+        run_reimport(paths, vault, None)
+
+        after = _tx(vault, "GROCER")
+        assert after["tx_id"] != grocer["tx_id"]
+        assert after["category_id"] == "groceries"
+        assert after["categorization_source"] == "rule"
+        assert after["needs_review"] in (False, 0)
+    finally:
+        vault.lock()

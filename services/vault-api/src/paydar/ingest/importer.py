@@ -30,6 +30,7 @@ from paydar_contracts.parse import (
 )
 from paydar_parser.worker import parse_file
 
+from paydar.categorize.rules import categorize_description
 from paydar.ingest.accounts import (
     build_display_label,
     can_auto_create,
@@ -307,6 +308,8 @@ def _import_statement(  # noqa: PLR0913
 
     new_txs: list[NewTransaction] = []
     acct_class = AccountClass(acct.account_class)
+    # Saved merchant rules apply at import, so learned categories never fall back into Review.
+    user_rules = repos.list_active_rules() if categorizer is None else []
     for row, masked_desc, hdesc, occ_idx in zip(
         stmt.rows, masked_descs, hash_descs, occ_indexes, strict=True
     ):
@@ -342,11 +345,10 @@ def _import_statement(  # noqa: PLR0913
             transfer_status = "n_a"
             review_reason = "uncategorized" if needs_review else None
         else:
-            category_id = "uncategorized"
-            cat_source = "uncategorized"
-            needs_review = True
+            category_id, cat_source, needs_review, review_reason = categorize_description(
+                masked_desc, norm_merchant, user_rules
+            )
             transfer_status = "n_a"
-            review_reason = "uncategorized"
 
         new_txs.append(
             NewTransaction(
