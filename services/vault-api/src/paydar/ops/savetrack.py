@@ -16,12 +16,13 @@ from datetime import date
 from pathlib import Path
 
 from paydar.ledger.day_balance import Period, balance_on
-from paydar.ops.month_grid import fill_grid, read_grid
+from paydar.ops.month_grid import GridError, fill_grid, read_grid
 from paydar.store.people import excluded_account_ids
 from paydar.store.repos import AccountRow, Repos
 from paydar.store.vault import Vault
 
 DAY = 28
+TEMPLATE_SETTING = "savetrack_template"
 LOAN_ROW = "Loan"
 DEBT_SECTION = "EXPENSE ACCOUNTS"
 
@@ -137,3 +138,22 @@ def build_savetrack(
         values_from_failed_math=from_failed_math,
         rows_missing_in_template=sorted(r for r in placed if r.lower() not in known),
     )
+
+
+def remembered_template(vault: Vault) -> Path | None:
+    """The template path saved by the last export, if any."""
+    with vault.read() as conn:
+        value = Repos(conn).get_setting(TEMPLATE_SETTING)
+    return Path(value) if value else None
+
+
+def remember_template(vault: Vault, template: Path) -> Path:
+    """Check ``template`` can be filled, then remember its absolute path in the vault."""
+    path = template.expanduser().resolve()
+    if path.suffix.lower() != ".xlsx" or not path.is_file():
+        msg = "template must be an existing .xlsx file"
+        raise GridError(msg)
+    read_grid(path.read_bytes())
+    with vault.write() as conn:
+        Repos(conn).set_setting(TEMPLATE_SETTING, str(path))
+    return path

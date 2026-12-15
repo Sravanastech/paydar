@@ -836,6 +836,22 @@
         "title": "ResolveHolderBody",
         "type": "object"
       },
+      "SaveTrackTemplateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "template_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Template Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_path"
+        ],
+        "title": "SaveTrackTemplateBody",
+        "type": "object"
+      },
       "SplitBody": {
         "additionalProperties": false,
         "properties": {
@@ -2986,6 +3002,97 @@
           }
         },
         "summary": "Post Reapply Rules"
+      }
+    },
+    "/api/v1/savetrack": {
+      "get": {
+        "operationId": "get_savetrack_api_v1_savetrack_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Savetrack Api V1 Savetrack Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "423": {
+            "description": "Vault is locked"
+          }
+        },
+        "summary": "Get Savetrack"
+      },
+      "post": {
+        "operationId": "post_savetrack_api_v1_savetrack_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Post Savetrack Api V1 Savetrack Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "No template set yet"
+          },
+          "423": {
+            "description": "Locked"
+          }
+        },
+        "summary": "Post Savetrack"
+      },
+      "put": {
+        "operationId": "put_savetrack_api_v1_savetrack_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTrackTemplateBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Savetrack Api V1 Savetrack Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Not a usable template"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "423": {
+            "description": "Locked"
+          }
+        },
+        "summary": "Put Savetrack"
       }
     },
     "/api/v1/status": {

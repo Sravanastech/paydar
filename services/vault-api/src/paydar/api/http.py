@@ -55,6 +55,8 @@ from paydar.ops.backup import create_backup
 from paydar.ops.data_check import run_data_check
 from paydar.ops.data_check import summary_lines as data_check_lines
 from paydar.ops.doctor import run_doctor
+from paydar.ops.month_grid import GridError
+from paydar.ops.savetrack import build_savetrack, remember_template, remembered_template
 from paydar.store.repos import (
     NewManualBalance,
     Repos,
@@ -128,6 +130,10 @@ class CreateAccountBody(_StrictBody):
 class InboxScanBody(_StrictBody):
     mode: InboxMode = "retain"
     auto_create_accounts: bool = True
+
+
+class SaveTrackTemplateBody(_StrictBody):
+    template_path: str = Field(min_length=1, max_length=1024)
 
 
 class UploadStatementBody(_StrictBody):
@@ -665,6 +671,44 @@ def create_app(  # noqa: PLR0915
             "data_check": (
                 {"status": check.status, "counts": check.counts()} if check is not None else None
             ),
+        }
+
+    @api.get("/savetrack", responses={423: {"description": "Vault is locked"}})
+    def get_savetrack() -> dict[str, Any]:
+        template = remembered_template(state.require_unlocked())
+        return {"template_name": template.name if template is not None else None}
+
+    @api.put(
+        "/savetrack",
+        responses={400: {"description": "Not a usable template"}, 423: {"description": "Locked"}},
+    )
+    def put_savetrack(body: SaveTrackTemplateBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            template = remember_template(vault, Path(body.template_path))
+        except GridError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"template_name": template.name}
+
+    @api.post(
+        "/savetrack",
+        responses={409: {"description": "No template set yet"}, 423: {"description": "Locked"}},
+    )
+    def post_savetrack() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        template = remembered_template(vault)
+        if template is None or not template.is_file():
+            raise HTTPException(status_code=409, detail="Set the SaveTrack template first")
+        try:
+            result = build_savetrack(vault, template)
+        except GridError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "filename": result.path.name,
+            "accounts_by_row": result.accounts_by_row,
+            "months_filled": result.months_filled,
+            "accounts_not_placed": result.accounts_not_placed,
+            "values_from_failed_math": result.values_from_failed_math,
         }
 
     @api.get("/data-check", responses={423: {"description": "Vault is locked"}})

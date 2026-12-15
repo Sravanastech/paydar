@@ -30,7 +30,7 @@ from paydar.ops.doctor import run_doctor
 from paydar.ops.import_audit import render_report, run_import_audit, summary_lines
 from paydar.ops.month_grid import GridError
 from paydar.ops.reimport import ReimportBlocked, ReimportResult, plan_reimport, run_reimport
-from paydar.ops.savetrack import build_savetrack
+from paydar.ops.savetrack import build_savetrack, remember_template, remembered_template
 from paydar.store.repos import Repos
 from paydar.store.vault import Vault
 
@@ -108,7 +108,9 @@ def _add_check_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser])
         "savetrack",
         help="Fill a dated copy of the SaveTrack template with month-end balances",
     )
-    p_save.add_argument("--template", type=Path, required=True, help="savetrack-template.xlsx")
+    p_save.add_argument(
+        "--template", type=Path, default=None, help="savetrack-template.xlsx (remembered)"
+    )
     p_save.add_argument("--out", type=Path, default=None, help="Folder (default: the template's)")
     p_save.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
 
@@ -463,12 +465,16 @@ def _cmd_data_check(paths: PaydarPaths) -> int:
 
 
 def _cmd_savetrack(paths: PaydarPaths, args: argparse.Namespace) -> int:
-    template = Path(args.template)
-    if not template.is_file():
-        print("Template not found.", file=sys.stderr)
-        return 1
     vault = _open_and_unlock(paths)
     try:
+        template = (
+            remember_template(vault, Path(args.template))
+            if args.template is not None
+            else remembered_template(vault)
+        )
+        if template is None or not template.is_file():
+            print("Template not found. Pass --template once; Paydar remembers it.", file=sys.stderr)
+            return 1
         result = build_savetrack(vault, template, out_dir=args.out)
     except GridError as exc:
         print(f"Template not usable: {exc}", file=sys.stderr)
