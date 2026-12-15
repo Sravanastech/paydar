@@ -25,6 +25,7 @@ from paydar_parser.pdf_parser import (
     PdfNoStatementError,
     PdfPasswordInvalid,
     PdfPasswordRequired,
+    PdfTooManyPages,
     parse_pdf,
 )
 from paydar_parser.shape import pdf_shape
@@ -86,7 +87,7 @@ def _parse_csv_bytes(
         return ParseError(job_id=job_id, error_code="parse_failed")
 
 
-def _parse_pdf_bytes(
+def _parse_pdf_bytes(  # noqa: PLR0911 - one return per parser outcome
     data: bytes,
     *,
     job_id: str,
@@ -102,6 +103,8 @@ def _parse_pdf_bytes(
         return ParseError(job_id=job_id, error_code="parse_failed")
     except PdfNoStatementError:
         return ParseError(job_id=job_id, error_code="no_parser")
+    except PdfTooManyPages:
+        return ParseError(job_id=job_id, error_code="rejected_limits")
     except (ValueError, KeyError):
         if encrypted and password is None:
             return ParseError(job_id=job_id, error_code="needs_password")
@@ -299,6 +302,8 @@ def _child_main() -> int:
             }
         except ShapeError as exc:
             body = {"error": str(exc)}
+        except PdfTooManyPages:
+            body = {"error": "rejected_limits"}
         except Exception:
             body = {"error": "parse_failed"}
         sys.stdout.buffer.write(json.dumps(body).encode("utf-8"))

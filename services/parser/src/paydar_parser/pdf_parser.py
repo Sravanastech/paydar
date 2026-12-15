@@ -43,6 +43,13 @@ class PdfPasswordInvalid(Exception):
     """Raised when an encrypted PDF cannot be decrypted with the supplied password."""
 
 
+class PdfTooManyPages(ValueError):
+    """Raised before reading a PDF with more pages than any statement has."""
+
+
+MAX_PAGES = 200
+
+
 class PdfNoStatementError(ValueError):
     """Raised when an unencrypted PDF contains no extractable statement data."""
 
@@ -288,6 +295,9 @@ def _extract_pages_lines(
 ) -> list[tuple[int, list[str]]]:
     try:
         with pdfplumber.open(io.BytesIO(data), password=password or "") as pdf:
+            if len(pdf.pages) > MAX_PAGES:
+                msg = f"PDF has more than {MAX_PAGES} pages"
+                raise PdfTooManyPages(msg)
             pages_lines: list[tuple[int, list[str]]] = []
             for idx, page in enumerate(pdf.pages, start=1):
                 text = page.extract_text(layout=False) or ""

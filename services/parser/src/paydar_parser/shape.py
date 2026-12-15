@@ -13,6 +13,8 @@ import re
 
 import pdfplumber
 
+from paydar_parser.pdf_parser import MAX_PAGES, PdfTooManyPages
+
 logging.getLogger("pdfminer").setLevel(logging.WARNING)
 
 MAX_LINES = 2000
@@ -116,5 +118,8 @@ def shape_pages(pages: list[str]) -> list[str]:
 def pdf_shape(data: bytes) -> list[str]:
     """Redacted layout of every page of a PDF."""
     with pdfplumber.open(io.BytesIO(data)) as pdf:
+        if len(pdf.pages) > MAX_PAGES:
+            msg = f"PDF has more than {MAX_PAGES} pages"
+            raise PdfTooManyPages(msg)
         pages = [page.extract_text(layout=True) or "" for page in pdf.pages]
     return shape_pages(pages)

@@ -108,3 +108,29 @@ def test_parse_result_round_trips(tmp_path: Path) -> None:
     out = worker.parse_file(f, job_id="j2")
     assert isinstance(out, (ParseResult, ParseError))
     assert out.job_id == "j2"
+
+
+def _many_pages(n: int) -> bytes:
+    import io  # noqa: PLC0415
+
+    from reportlab.pdfgen import canvas  # noqa: PLC0415
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    for i in range(n):
+        c.drawString(50, 750, f"page {i}")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_a_pdf_with_too_many_pages_is_refused_before_reading(tmp_path: Path) -> None:
+    from paydar_parser.pdf_parser import MAX_PAGES  # noqa: PLC0415
+    from paydar_parser.worker import ShapeError, parse_file, shape_file  # noqa: PLC0415
+
+    big = tmp_path / "big.pdf"
+    big.write_bytes(_many_pages(MAX_PAGES + 1))
+    out = parse_file(big, job_id="j1")
+    assert getattr(out, "error_code", None) == "rejected_limits"
+    with pytest.raises(ShapeError, match="rejected_limits"):
+        shape_file(big)
