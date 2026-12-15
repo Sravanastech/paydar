@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from paydar.ledger.day_balance import Period, balance_on
+from paydar_contracts.parse import INVESTMENT_ACCOUNT_TYPES
+
+from paydar.ledger.day_balance import Period, balance_on, value_in_month
 from paydar.ops.month_grid import GridError, fill_grid, read_grid
 from paydar.store.people import excluded_account_ids
 from paydar.store.repos import AccountRow, Repos
@@ -125,7 +127,10 @@ def build_savetrack(
         placed[row] += 1
         mine = periods.get(account.account_id, [])
         for day in days:
-            cents = balance_on(day, mine, posted.get(account.account_id, []))
+            if account.account_type in INVESTMENT_ACCOUNT_TYPES:
+                cents = value_in_month(day, mine)
+            else:
+                cents = balance_on(day, mine, posted.get(account.account_id, []))
             if cents is None:
                 continue
             values[row][day] = values[row].get(day, 0) + cents

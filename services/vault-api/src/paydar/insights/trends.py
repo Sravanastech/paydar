@@ -12,8 +12,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 
+from paydar_contracts.parse import INVESTMENT_ACCOUNT_TYPES
+
 from paydar.insights.safe_to_spend import compute_dashboard_insights
-from paydar.ledger.day_balance import Period, balance_on
+from paydar.ledger.day_balance import Period, balance_on, value_in_month
 from paydar.store.people import excluded_account_ids
 from paydar.store.repos import Repos
 from paydar.store.vault import Vault
@@ -92,7 +94,10 @@ def net_worth_history(vault: Vault, *, months: int = 12) -> list[NetWorthPoint]:
             if first_start.get(acct.account_id, "9999") > end.isoformat():
                 continue
             open_count += 1
-            cents = balance_on(end, periods[acct.account_id], posted[acct.account_id])
+            if acct.account_type in INVESTMENT_ACCOUNT_TYPES:
+                cents = value_in_month(end, periods[acct.account_id])
+            else:
+                cents = balance_on(end, periods[acct.account_id], posted[acct.account_id])
             if cents is None:
                 continue
             covered += 1

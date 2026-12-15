@@ -37,3 +37,17 @@ def balance_on(
     assert best.closing_cents is not None  # noqa: S101  (filtered above)
     later = sum(amount for on, amount in posted if iso < on <= best.period_end)
     return best.closing_cents - later
+
+
+def value_in_month(day: date, periods: Sequence[Period]) -> int | None:
+    """An investment account's value for ``day``'s month: the newest statement ending in it.
+
+    Investment rows are cash events only (no trades, no price moves), so walking a market
+    value back over them would make one up. A month with no statement ending in it has none.
+    """
+    month = day.isoformat()[:7]
+    ending = [p for p in periods if p.closing_cents is not None and p.period_end[:7] == month]
+    if not ending:
+        return None
+    best = max(ending, key=lambda p: (p.trusted, p.period_end))
+    return best.closing_cents

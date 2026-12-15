@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from paydar.ledger.day_balance import Period, balance_on
+from paydar.ledger.day_balance import Period, balance_on, value_in_month
 
 _JUNE = Period("2026-06-01", "2026-06-30", 100_000, trusted=True)
 _JULY = Period("2026-07-01", "2026-07-31", 80_000, trusted=True)
@@ -39,3 +39,14 @@ def test_overlapping_statements_use_the_one_that_ends_soonest() -> None:
     rows = [*_ROWS, ("2026-07-10", -3_000)]
     assert balance_on(date(2026, 6, 28), [mid, _JUNE], rows) == 101_000
     assert balance_on(date(2026, 7, 5), [mid, _JULY], rows) == 93_000
+
+
+def test_an_investment_value_is_the_statement_that_ends_in_the_month() -> None:
+    periods = [
+        Period("2026-09-15", "2026-12-15", 150_000, True),
+        Period("2026-06-01", "2026-06-30", 90_000, True),
+    ]
+    assert value_in_month(date(2026, 12, 31), periods) == 150_000
+    assert value_in_month(date(2026, 12, 1), periods) == 150_000
+    assert value_in_month(date(2026, 10, 31), periods) is None  # never made up
+    assert value_in_month(date(2026, 6, 28), periods) == 90_000

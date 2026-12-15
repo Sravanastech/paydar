@@ -71,3 +71,27 @@ def test_empty_vault_has_no_trends(tmp_path: Path) -> None:
         assert cash_flow_history(vault) == []
     finally:
         vault.lock()
+
+
+def test_an_investment_download_counts_only_in_the_month_it_is_dated(tmp_path: Path) -> None:
+    paths = PaydarPaths(tmp_path / "home")
+    paths.ensure_layout()
+    vault, _ = Vault.init_new(paths, _PASS, kdf=KdfParams(m_kib=8192, t=1, p=1))
+    vault.unlock(_PASS)
+    qfx = (_REPO / "services/parser/tests/data/synthbroker-2026-07.qfx").read_bytes()
+    # A 90-day download: activity from May, positions valued on Jul 31.
+    (paths.inbox / "synthbroker-90d.qfx").write_bytes(
+        qfx.replace(b"<DTSTART>20260701", b"<DTSTART>20260503")
+    )
+    try:
+        scan_and_import_inbox(
+            vault, paths, auto_create_account=True, profiles_dir=_PROFILES, mode="retain"
+        )
+        points = net_worth_history(vault)
+    finally:
+        vault.lock()
+    assert [(p.month, p.accounts_covered, p.assets_cents) for p in points] == [
+        ("2026-05", 0, 0),
+        ("2026-06", 0, 0),
+        ("2026-07", 1, 612_849),
+    ]

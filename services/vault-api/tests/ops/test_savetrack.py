@@ -190,6 +190,6 @@ def test_brokerage_row_from_an_investment_download(tmp_path: Path) -> None:
         result = build_savetrack(vault, _template(tmp_path / "t.xlsx"), today=date(2026, 12, 14))
     finally:
         vault.lock()
-    # 6,128.49 on Jul 31, less the 2.50 fee charged after the 28th.
-    assert _values(result.path)["I6"] == "6130.99"
+    # The Jul 31 statement's value: cash events alone cannot rebuild the 28th's market value.
+    assert _values(result.path)["I6"] == "6128.49"
     assert result.accounts_by_row == {"Brokerage": 1}
