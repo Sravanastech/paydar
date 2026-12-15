@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from paydar.ledger.models import ReconResult, ReconStatus, StatementFacts, TxStatus
 
 
@@ -21,6 +23,26 @@ def reconcile(facts: StatementFacts) -> ReconResult:
     return ReconResult(
         status=status,
         expected_cents=facts.closing_cents,
+        computed_cents=computed_cents,
+        delta_cents=delta_cents,
+    )
+
+
+def reconcile_positions(closing_cents: int | None, values_cents: Sequence[int]) -> ReconResult:
+    """Reconcile an investment statement: its positions plus cash must add up to its value.
+
+    Market moves make opening + activity != closing, so investment accounts are checked
+    this way instead. Each line's value is rounded to the cent on its own, so the sum may
+    differ from the printed total by up to one cent per line and still be right.
+    """
+    if closing_cents is None or not values_cents:
+        return ReconResult(status=ReconStatus.PENDING)
+    computed_cents = sum(values_cents)
+    delta_cents = closing_cents - computed_cents
+    ok = abs(delta_cents) <= len(values_cents)
+    return ReconResult(
+        status=ReconStatus.RECONCILED if ok else ReconStatus.MISMATCH,
+        expected_cents=closing_cents,
         computed_cents=computed_cents,
         delta_cents=delta_cents,
     )
