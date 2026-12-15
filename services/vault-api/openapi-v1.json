@@ -2748,6 +2748,29 @@
         "summary": "Post Init"
       }
     },
+    "/api/v1/investments": {
+      "get": {
+        "operationId": "get_investments_api_v1_investments_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Investments Api V1 Investments Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "423": {
+            "description": "Vault is locked"
+          }
+        },
+        "summary": "Get Investments"
+      }
+    },
     "/api/v1/lock": {
       "post": {
         "operationId": "post_lock_api_v1_lock_post",

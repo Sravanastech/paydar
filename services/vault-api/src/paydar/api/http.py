@@ -47,6 +47,7 @@ from paydar.crypto.throttle import UnlockThrottled
 from paydar.ingest.absorb import scan_and_import_inbox
 from paydar.ingest.accounts import new_account_for
 from paydar.insights.alerts import refresh_alerts
+from paydar.insights.investments import latest_investments
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
@@ -671,6 +672,14 @@ def create_app(  # noqa: PLR0915
             "data_check": (
                 {"status": check.status, "counts": check.counts()} if check is not None else None
             ),
+        }
+
+    @api.get("/investments", responses={423: {"description": "Vault is locked"}})
+    def get_investments() -> dict[str, Any]:
+        accounts = latest_investments(state.require_unlocked())
+        return {
+            "total_cents": sum(a.value_cents for a in accounts),
+            "accounts": [dataclasses.asdict(a) for a in accounts],
         }
 
     @api.get("/savetrack", responses={423: {"description": "Vault is locked"}})
