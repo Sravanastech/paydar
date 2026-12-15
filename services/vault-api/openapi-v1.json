@@ -2095,6 +2095,29 @@
         "summary": "Get Dashboard"
       }
     },
+    "/api/v1/data-check": {
+      "get": {
+        "operationId": "get_data_check_api_v1_data_check_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Data Check Api V1 Data Check Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "423": {
+            "description": "Vault is locked"
+          }
+        },
+        "summary": "Get Data Check"
+      }
+    },
     "/api/v1/forecast": {
       "get": {
         "operationId": "get_forecast_api_v1_forecast_get",

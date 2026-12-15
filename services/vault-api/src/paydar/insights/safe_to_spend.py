@@ -168,9 +168,19 @@ def _within_variance(amounts: Sequence[int]) -> bool:
     return high * _VARIANCE_BASE_PCT <= low * _VARIANCE_MAX_PCT
 
 
-def _latest_statement_by_account(statements: Sequence[StatementRow]) -> dict[str, StatementRow]:
+def _latest_statement_by_account(
+    statements: Sequence[StatementRow], *, with_balance: bool = True
+) -> dict[str, StatementRow]:
+    """Each account's newest statement; by default the newest that states a balance.
+
+    A newer file without one (a CSV with no balance column, a QFX whose balance date is
+    not trusted) must not hide the account's last known balance. Pass
+    ``with_balance=False`` to ask when the account's data was last refreshed at all.
+    """
     latest: dict[str, StatementRow] = {}
     for stmt in statements:
+        if with_balance and stmt.closing_balance_cents is None:
+            continue
         prev = latest.get(stmt.account_id)
         if prev is None or (stmt.period_end, stmt.created_at) > (prev.period_end, prev.created_at):
             latest[stmt.account_id] = stmt

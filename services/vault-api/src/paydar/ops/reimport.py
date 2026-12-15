@@ -21,6 +21,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from paydar_contracts.folder import PaydarPaths
@@ -29,7 +30,7 @@ from paydar_contracts.parse import ImportOutcome, ParseResult
 from paydar_parser.worker import parse_file
 
 from paydar.ingest.absorb import file_meta, files_by_sha, top_folder
-from paydar.ingest.importer import import_parsed_in
+from paydar.ingest.importer import CopyLink, import_parsed_in
 from paydar.store.vault import Vault
 
 # Files a previous (pre-transaction) version of this tool left half done are taken too.
@@ -257,7 +258,10 @@ _PASSES: tuple[_KeyFn, ...] = (
 
 
 def _restore(
-    conn: sqlite3.Connection, snapshot: list[_Annotation], file_ids: list[str]
+    conn: sqlite3.Connection,
+    snapshot: list[_Annotation],
+    file_ids: list[str],
+    copy_links: list[CopyLink],
 ) -> tuple[int, list[_Annotation]]:
     """Put saved owner work back on the re-read rows."""
     new_rows = _file_tx_rows(conn, file_ids)
@@ -279,7 +283,43 @@ def _restore(
             _apply(conn, tx_id, ann)
             restored += 1
         pending = still
-    return restored, pending
+    # A row now skipped as a copy of another file's row: its owner work moves to the kept row.
+    links: dict[tuple[str, str, int], list[CopyLink]] = defaultdict(list)
+    for link in copy_links:
+        links[(link.file_sha256, link.post_date, link.amount_cents)].append(link)
+    still = []
+    for ann in pending:
+        options = links.get((ann.file_id, ann.post_date, ann.amount_cents), [])
+        options = sorted(options, key=lambda lk: lk.normalized_merchant != ann.merchant)
+        tx_id = next(
+            (
+                lk.kept_tx_id
+                for lk in options
+                if lk.kept_tx_id not in used and not _has_owner_work(conn, lk.kept_tx_id)
+            ),
+            None,
+        )
+        if tx_id is None:
+            still.append(ann)
+            continue
+        used.add(tx_id)
+        _apply(conn, tx_id, ann)
+        restored += 1
+    return restored, still
+
+
+def _has_owner_work(conn: sqlite3.Connection, tx_id: str) -> bool:
+    """The kept row already carries the owner's own work: never overwrite or add to it."""
+    row = conn.execute(
+        """
+        SELECT categorization_source = 'user' OR note IS NOT NULL OR is_reimbursable = 1
+            OR EXISTS (SELECT 1 FROM transaction_splits WHERE tx_id = t.tx_id)
+            OR EXISTS (SELECT 1 FROM transaction_tags WHERE tx_id = t.tx_id)
+        FROM transactions t WHERE t.tx_id = ?
+        """,
+        (tx_id,),
+    ).fetchone()
+    return bool(row and row[0])
 
 
 def _apply(conn: sqlite3.Connection, tx_id: str, ann: _Annotation) -> None:
@@ -372,6 +412,7 @@ def _import_one(  # noqa: PLR0913 - one file's whole placement context
     old_accounts: set[str] | None,
     *,
     keep: str | None,
+    copy_links: list[CopyLink],
 ) -> ImportOutcome:
     """Import one file into the right account.
 
@@ -383,14 +424,28 @@ def _import_one(  # noqa: PLR0913 - one file's whole placement context
     meta = file_meta(path, parsed.file_sha256)
     if keep is not None:
         return import_parsed_in(
-            vault, conn, parsed, meta, inbox_mode="retain", force_account_id=keep
+            vault,
+            conn,
+            parsed,
+            meta,
+            inbox_mode="retain",
+            force_account_id=keep,
+            copy_links=copy_links,
         )
+    links_before = len(copy_links)
     conn.execute("SAVEPOINT reimport_one")
     outcome = import_parsed_in(
-        vault, conn, parsed, meta, auto_create_account=True, inbox_mode="retain"
+        vault,
+        conn,
+        parsed,
+        meta,
+        auto_create_account=True,
+        inbox_mode="retain",
+        copy_links=copy_links,
     )
     if outcome.status == "awaiting_account" and old_accounts and len(old_accounts) == 1:
         conn.execute("ROLLBACK TO reimport_one")
+        del copy_links[links_before:]
         outcome = import_parsed_in(
             vault,
             conn,
@@ -399,6 +454,7 @@ def _import_one(  # noqa: PLR0913 - one file's whole placement context
             auto_create_account=True,
             inbox_mode="retain",
             force_account_id=next(iter(old_accounts)),
+            copy_links=copy_links,
         )
     conn.execute("RELEASE reimport_one")
     return outcome
@@ -447,10 +503,27 @@ def run_reimport(
             partners.extend(unlinked)
 
         problems: list[tuple[str, str]] = []
+        copy_links: list[CopyLink] = []
+
         # Oldest first, so statements without an opening balance can chain from the prior one.
-        for sha in sorted(ids, key=lambda s: min(st.period_end for st in parsed[s].statements)):
+        # Within one period, files with a printed account number go first: a CSV without one
+        # then finds that account by its content instead of keeping a twin account alive.
+        def _order(sha: str) -> tuple[date, bool]:
+            stmts = parsed[sha].statements
+            return (
+                min(st.period_end for st in stmts),
+                any(st.account_hint.last4 is None for st in stmts),
+            )
+
+        for sha in sorted(ids, key=_order):
             outcome = _import_one(
-                vault, conn, parsed[sha], files[sha], old_accounts.get(sha), keep=keep.get(sha)
+                vault,
+                conn,
+                parsed[sha],
+                files[sha],
+                old_accounts.get(sha),
+                keep=keep.get(sha),
+                copy_links=copy_links,
             )
             if outcome.status != "imported":
                 problems.append((_folder_label(files[sha], paths), outcome.status))
@@ -460,7 +533,7 @@ def run_reimport(
         if problems:
             raise ReimportBlocked(problems)
 
-        restored, unmatched = _restore(conn, snapshot, ids)
+        restored, unmatched = _restore(conn, snapshot, ids, copy_links)
         result.annotations_restored = restored
         result.annotations_unmatched = unmatched
         closed = _deactivate_empty_accounts(conn, touched)

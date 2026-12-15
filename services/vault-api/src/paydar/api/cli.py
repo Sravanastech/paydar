@@ -22,6 +22,9 @@ from paydar.ingest.accounts import new_account_for
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.money import format_cents
 from paydar.ops.backup import create_backup, restore_backup
+from paydar.ops.data_check import render_report as render_data_check
+from paydar.ops.data_check import run_data_check
+from paydar.ops.data_check import summary_lines as data_check_lines
 from paydar.ops.doctor import run_doctor
 from paydar.ops.import_audit import render_report, run_import_audit, summary_lines
 from paydar.ops.reimport import ReimportBlocked, ReimportResult, plan_reimport, run_reimport
@@ -162,6 +165,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_aimp.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
 
     _add_reimport_parser(sub)
+
+    p_check = sub.add_parser(
+        "data-check",
+        help="Check that what Paydar shows is complete and right (read-only)",
+    )
+    p_check.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
 
     p_openapi = sub.add_parser("openapi", help="Print the /api/v1 OpenAPI contract as JSON")
     p_openapi.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
@@ -415,6 +424,22 @@ def _cmd_audit_imports(paths: PaydarPaths, args: argparse.Namespace) -> int:
     return 0 if all(f.ok for f in result.files) else 2
 
 
+def _cmd_data_check(paths: PaydarPaths) -> int:
+    vault = _open_and_unlock(paths)
+    try:
+        report = run_data_check(vault)
+    finally:
+        vault.lock()
+    stamp = _export_stamp()
+    report_path = _write_private_export(
+        paths, "data-check", render_data_check(report, stamp), stamp=stamp
+    )
+    for line in data_check_lines(report):
+        print(line)
+    print(f"Full report (names and amounts, keep private): {report_path}")
+    return 0 if report.status == "green" else 1
+
+
 def _write_unmatched_report(paths: PaydarPaths, result: ReimportResult) -> Path | None:
     if not result.annotations_unmatched:
         return None
@@ -540,6 +565,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "audit-verify": lambda: _cmd_audit_verify(paths),
         "audit-imports": lambda: _cmd_audit_imports(paths, args),
         "reimport": lambda: _cmd_reimport(paths, args),
+        "data-check": lambda: _cmd_data_check(paths),
     }
     handler = handlers.get(str(args.command))
     return handler() if handler is not None else 1

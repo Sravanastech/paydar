@@ -116,7 +116,7 @@ def generate_alert_candidates(vault: Vault, *, today: date) -> list[NewAlert]:  
                 out.append(_alert("budget_exceeded", "warn", line.category_id, period))
 
     if "statement_due" in enabled:
-        latest = _latest_statement_by_account(statements)
+        latest = _latest_statement_by_account(statements, with_balance=False)
         for acct in accounts:
             stmt = latest.get(acct.account_id)
             ended = date.fromisoformat(stmt.period_end) if stmt is not None else None

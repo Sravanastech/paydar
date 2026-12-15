@@ -83,6 +83,8 @@
     forecastBelow: document.getElementById("forecast-below"),
     forecastThreshold: document.getElementById("forecast-threshold"),
     forecastEvents: document.getElementById("forecast-events"),
+    dataCheckPill: document.getElementById("data-check-pill"),
+    dataCheckIssues: document.getElementById("data-check-issues"),
     holderReviewSection: document.getElementById("holder-review-section"),
     accountReviewSection: document.getElementById("account-review-section"),
     accountReviewStatus: document.getElementById("account-review-status"),
@@ -523,6 +525,7 @@
       advisorPayroll,
       advisorSubscriptions,
       advisorBudgets,
+      dataCheck,
     ] = await Promise.all([
       apiFetch("/api/status"),
       apiFetch(`/api/dashboard?period=${periodParam}`),
@@ -535,6 +538,7 @@
       apiFetch("/api/advisor/payroll").catch(() => null),
       apiFetch("/api/advisor/subscriptions").catch(() => null),
       apiFetch(`/api/budgets?period=${periodParam}`).catch(() => null),
+      apiFetch("/api/data-check").catch(() => null),
     ]);
 
     state.status = status;
@@ -551,6 +555,7 @@
     state.advisorPayroll = advisorPayroll;
     state.advisorSubscriptions = advisorSubscriptions;
     state.advisorBudgets = advisorBudgets;
+    state.dataCheck = dataCheck;
     state.categoryMap = new Map();
     if (review && Array.isArray(review.categories)) {
       for (const cat of review.categories) {
@@ -662,9 +667,64 @@
    * Render: Cockpit Tab
    * ------------------------------------------------------------------------ */
 
+  function dataCheckIssues(dc) {
+    const out = [];
+    for (const t of dc.twins || []) {
+      out.push(`${t.a} and ${t.b} look like one account (${t.shared_rows} transactions in common). Run paydar reimport.`);
+    }
+    for (const a of dc.accounts || []) {
+      if (a.copies_left > 0) out.push(`${a.label}: ${a.copies_left} transactions stored twice. Run paydar reimport.`);
+      if (a.mismatched > 0) out.push(`${a.label}: ${a.mismatched} statement(s) whose math does not add up.`);
+      for (const b of a.chain_breaks || []) {
+        out.push(`${a.label}: balance jumps ${formatCents(b.delta_cents)} between ${b.prev_end} and ${b.next_start}.`);
+      }
+      for (const g of a.gaps || []) out.push(`${a.label}: no statement from ${g.from} to ${g.to}.`);
+      if (!a.last_day) {
+        out.push(`${a.label}: no statements imported yet.`);
+        continue;
+      }
+      if (a.balance_cents === null) out.push(`${a.label}: no balance on any statement.`);
+      if (a.balance_behind) out.push(`${a.label}: balance is from ${a.balance_as_of}; newer files carry no balance.`);
+      if (a.stale) out.push(`${a.label}: last statement ends ${a.last_day}, behind your other accounts.`);
+      if (a.credit_balance) out.push(`${a.label}: shows a credit balance; confirm with the issuer.`);
+    }
+    return out;
+  }
+
+  function renderDataCheck() {
+    const dc = state.dataCheck;
+    clearNode(els.dataCheckIssues);
+    if (!dc) {
+      els.dataCheckPill.textContent = "Unavailable";
+      els.dataCheckPill.className = "pill pill-muted";
+      return;
+    }
+    const tone = { green: "pill-emerald", amber: "pill-amber", red: "pill-rose" }[dc.status] || "pill-muted";
+    const word = { green: "All checks pass", amber: "Needs a look", red: "Numbers off" }[dc.status] || "Unknown";
+    els.dataCheckPill.textContent = word;
+    els.dataCheckPill.className = `pill ${tone}`;
+    const issues = dataCheckIssues(dc);
+    if (issues.length === 0) {
+      const n = (dc.counts && dc.counts.accounts) || 0;
+      els.dataCheckIssues.appendChild(
+        createEl("li", "forecast-event-empty", `Every check passed across ${n} account${n === 1 ? "" : "s"}.`)
+      );
+      return;
+    }
+    for (const text of issues.slice(0, 12)) {
+      els.dataCheckIssues.appendChild(createEl("li", "data-check-issue", text));
+    }
+    if (issues.length > 12) {
+      els.dataCheckIssues.appendChild(
+        createEl("li", "forecast-event-empty", `${issues.length - 12} more: run paydar data-check for the full report.`)
+      );
+    }
+  }
+
   function renderCockpit() {
     const d = state.dashboard;
     if (!d) return;
+    renderDataCheck();
 
     // Hero Safe-to-Spend
     els.heroSafeAmount.textContent = formatCents(d.safe_to_spend_cents);
@@ -2708,6 +2768,15 @@
         showToast(
           `${plural(summary.holderReview, "statement")} waiting in Review Queue: confirm who the account holder is.`,
           "amber"
+        );
+      }
+      const dc = result && result.data_check;
+      if (dc && dc.status !== "green") {
+        showToast(
+          dc.status === "red"
+            ? "Data Check found numbers that are wrong until fixed. See Data Check on the dashboard."
+            : "Data Check: something is missing or unverified. See Data Check on the dashboard.",
+          dc.status === "red" ? "rose" : "amber"
         );
       }
       if (imported > 0) {

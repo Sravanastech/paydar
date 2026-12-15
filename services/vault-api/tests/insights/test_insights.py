@@ -767,3 +767,31 @@ def test_dashboard_cashflow_breakdown_identities_and_files_count(tmp_path: Path)
         assert bd.net_cash_flow_cents == report.income_cents - report.net_spend_cents
     finally:
         vault.lock()
+
+
+def test_balance_comes_from_latest_statement_that_has_one() -> None:
+    """A newer file without a balance (CSV with no balance column) must not hide the account."""
+    from paydar.insights.safe_to_spend import _latest_statement_by_account  # noqa: PLC0415
+    from paydar.store.repos import StatementRow  # noqa: PLC0415
+
+    def stmt(sid: str, end: str, closing: int | None) -> StatementRow:
+        return StatementRow(
+            statement_id=sid,
+            account_id="a1",
+            file_sha256=sid,
+            period_start="2026-07-01",
+            period_end=end,
+            opening_balance_cents=None,
+            closing_balance_cents=closing,
+            balance_source="statement" if closing is not None else "none",
+            recon_status="pending",
+            recon_expected_cents=None,
+            recon_computed_cents=None,
+            recon_delta_cents=None,
+            created_at="2026-12-14T00:00:00Z",
+        )
+
+    latest = _latest_statement_by_account(
+        [stmt("pdf", "2026-07-31", 95_000), stmt("csv", "2026-08-05", None)]
+    )
+    assert latest["a1"].statement_id == "pdf"

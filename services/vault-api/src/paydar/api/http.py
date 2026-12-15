@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import dataclasses
+import logging
 import os
 import secrets
 import sqlite3
@@ -49,7 +50,10 @@ from paydar.insights.alerts import refresh_alerts
 from paydar.insights.safe_to_spend import compute_dashboard_insights
 from paydar.ledger.models import AccountClass
 from paydar.ledger.money import user_cents
+from paydar.logs import log_event
 from paydar.ops.backup import create_backup
+from paydar.ops.data_check import run_data_check
+from paydar.ops.data_check import summary_lines as data_check_lines
 from paydar.ops.doctor import run_doctor
 from paydar.store.repos import (
     NewManualBalance,
@@ -69,6 +73,8 @@ _CSP_HEADER = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ances
 _LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _CROSS_SITE_FETCH = frozenset({"cross-site", "same-site"})
+
+_LOG = logging.getLogger("paydar.api")
 
 
 def _hostname(host_header: str) -> str:
@@ -631,14 +637,48 @@ def create_app(  # noqa: PLR0915
             )
         except VaultLocked as exc:
             raise HTTPException(status_code=423, detail="Vault is locked") from exc
-        # Import stores rows uncategorized; apply rules now so the owner never has to.
+        # Rules learned since older rows were imported apply to them too.
         reapply_categorization(vault)
         refresh_alerts(vault, datetime.now(UTC).date())
+        # Every scan that brings data in is checked, so a wrong number never goes unnoticed.
+        # The import is already saved: a failing check must not make the scan look failed.
+        check = None
+        if outcomes:
+            try:
+                check = run_data_check(vault)
+            except Exception:
+                log_event(_LOG, "data_check_failed", level="error")
 
         return {
             "files_processed": len(outcomes),
             "rows_inserted": sum(o.rows_inserted for o in outcomes),
             "outcomes": [o.model_dump() for o in outcomes],
+            "data_check": (
+                {"status": check.status, "counts": check.counts()} if check is not None else None
+            ),
+        }
+
+    @api.get("/data-check", responses={423: {"description": "Vault is locked"}})
+    def get_data_check() -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            report = run_data_check(vault)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        # Sample transactions stay in the private CLI report, not on every page load.
+        return {
+            "status": report.status,
+            "counts": report.counts(),
+            "summary": data_check_lines(report),
+            "as_of": report.as_of,
+            "total_assets_cents": report.total_assets_cents,
+            "total_liabilities_cents": report.total_liabilities_cents,
+            "net_worth_cents": report.net_worth_cents,
+            "accounts": [
+                {**dataclasses.asdict(a), "gaps": [{"from": f, "to": t} for f, t in a.gaps]}
+                for a in report.accounts
+            ],
+            "twins": [{"a": a, "b": b, "shared_rows": n} for a, b, n in report.twins],
         }
 
     @api.post("/inbox/upload")

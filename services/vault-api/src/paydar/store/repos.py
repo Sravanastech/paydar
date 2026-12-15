@@ -705,6 +705,19 @@ class Repos:
             ).fetchone()
         return _row_to_account(row) if row is not None else None
 
+    def learn_last4(self, account_id: str, last4: str) -> None:
+        """Record a printed account number on an account that had none.
+
+        Never when another open account already carries that number: two accounts with one
+        number would leave every later file for it unplaceable.
+        """
+        self._conn.execute(
+            "UPDATE accounts SET last4 = ? WHERE account_id = ? AND last4 IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM accounts WHERE last4 = ? AND is_active = 1 "
+            "AND account_id != ?)",
+            (last4, account_id, last4, account_id),
+        )
+
     def update_account(
         self,
         account_id: str,

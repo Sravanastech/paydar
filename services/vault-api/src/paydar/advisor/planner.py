@@ -20,6 +20,7 @@ from paydar.advisor.engine import (
 from paydar.advisor.nl_query import NaturalQueryMatch, match_transactions_nl
 from paydar.advisor.transactions import TransactionView, query_transactions
 from paydar.insights.safe_to_spend import (
+    _latest_statement_by_account,
     compute_budget_progress,
     compute_dashboard_insights,
     detect_recurring_bills,
@@ -156,15 +157,6 @@ def _int_median(values: Sequence[int]) -> int:
     if len(ordered) % 2 == 1:
         return ordered[mid]
     return (ordered[mid - 1] + ordered[mid]) // 2
-
-
-def _latest_statement_by_account(statements: Sequence[StatementRow]) -> dict[str, StatementRow]:
-    latest: dict[str, StatementRow] = {}
-    for stmt in statements:
-        prev = latest.get(stmt.account_id)
-        if prev is None or (stmt.period_end, stmt.created_at) > (prev.period_end, prev.created_at):
-            latest[stmt.account_id] = stmt
-    return latest
 
 
 def _resolve_as_of_date(

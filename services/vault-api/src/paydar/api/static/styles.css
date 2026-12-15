@@ -2103,6 +2103,11 @@ input[aria-invalid="true"] {
   color: var(--text-secondary);
 }
 
+.data-check-issue {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 /* Holder review */
 .holder-review-header {
   margin-bottom: 0;

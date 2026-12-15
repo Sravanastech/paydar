@@ -32,12 +32,15 @@ from paydar_parser.worker import parse_file
 
 from paydar.categorize.rules import categorize_description
 from paydar.ingest.accounts import (
+    account_class_for_type,
     build_display_label,
     can_auto_create,
     new_account_for,
     resolve_account,
 )
+from paydar.ingest.copies import account_by_content, copied_rows, has_rows_in
 from paydar.ingest.holders import link_holders, resolve_holder_names
+from paydar.ledger.copies import Row as CopyRow
 from paydar.ledger.dedupe import (
     assign_occurrence_indexes,
     dedupe_key,
@@ -233,6 +236,74 @@ def _names_json(names: tuple[str, ...]) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
+class CopyLink:
+    """A row not stored because the same transaction is already stored from another file."""
+
+    file_sha256: str
+    post_date: str
+    amount_cents: int
+    normalized_merchant: str
+    kept_tx_id: str
+
+
+def _copy_rows(stmt: ParsedStatement) -> list[CopyRow]:
+    return [CopyRow(r.amount_cents, r.tx_date or r.post_date, r.post_date) for r in stmt.rows]
+
+
+def _choose_by_content(
+    conn: sqlite3.Connection,
+    accounts: list[AccountRow],
+    stmt: ParsedStatement,
+    *,
+    acct: AccountRow | None,
+    file_sha256: str,
+) -> tuple[AccountRow | None, str | None]:
+    """Prefer the one account this statement clearly copies when its number does not decide.
+
+    A CSV export has no account number, so the CSV and the PDF or QFX of the same month
+    used to land in two accounts. A printed number that found its account always wins, and
+    so does an account that already holds rows in this period. Returns the account and a
+    printed last4 to record on it once the whole file is placed.
+    """
+    hint = stmt.account_hint
+    if acct is not None and hint.last4 is not None:
+        return acct, None
+    if acct is not None and has_rows_in(conn, acct.account_id, stmt.period_start, stmt.period_end):
+        return acct, None
+    if not stmt.rows:
+        return acct, None
+    match = account_by_content(
+        conn,
+        accounts,
+        account_class=account_class_for_type(hint.account_type),
+        last4=hint.last4,
+        period_start=stmt.period_start,
+        period_end=stmt.period_end,
+        rows=_copy_rows(stmt),
+        file_sha256=file_sha256,
+    )
+    if match is None:
+        return acct, None
+    learn = hint.last4 if hint.last4 is not None and match.last4 is None else None
+    return match, learn
+
+
+def _place(
+    conn: sqlite3.Connection,
+    accounts: list[AccountRow],
+    stmt: ParsedStatement,
+    *,
+    forced: AccountRow | None,
+    file_sha256: str,
+) -> tuple[AccountRow | None, str | None]:
+    """The account for one statement: printed number, then the owner's pick, then content."""
+    acct = resolve_account(stmt.account_hint, accounts)
+    if forced is not None:
+        return (forced if acct is None or stmt.account_hint.last4 is None else acct), None
+    return _choose_by_content(conn, accounts, stmt, acct=acct, file_sha256=file_sha256)
+
+
+@dataclass(frozen=True, slots=True)
 class _StatementImport:
     statement_id: str
     recon_status: ReconStatus
@@ -251,6 +322,7 @@ def _import_statement(  # noqa: PLR0913
     file_sha256: str,
     categorizer: CategorizerFn | None,
     statement_id: str | None = None,
+    copy_links: list[CopyLink] | None = None,
 ) -> _StatementImport:
     """Reconcile one parsed statement, store it, and insert its deduplicated transactions."""
     opening_cents = _resolve_opening_balance(
@@ -306,13 +378,44 @@ def _import_statement(  # noqa: PLR0913
     ]
     occ_indexes = assign_occurrence_indexes(occ_keys)
 
+    # The same transaction already stored from another file (PDF/CSV/QFX of one month).
+    copies = copied_rows(
+        conn,
+        acct.account_id,
+        stmt.period_start,
+        stmt.period_end,
+        _copy_rows(stmt),
+        file_sha256=file_sha256,
+        trusted=recon_status != "mismatch",
+    )
+    if copies:
+        vault.append_audit(
+            conn,
+            "rows_kept_from_other_file",
+            subject_id=created_stmt.statement_id,
+            payload={"rows": len(copies)},
+        )
+
     new_txs: list[NewTransaction] = []
     acct_class = AccountClass(acct.account_class)
     # Saved merchant rules apply at import, so learned categories never fall back into Review.
     user_rules = repos.list_active_rules() if categorizer is None else []
-    for row, masked_desc, hdesc, occ_idx in zip(
-        stmt.rows, masked_descs, hash_descs, occ_indexes, strict=True
+    for row_idx, (row, masked_desc, hdesc, occ_idx) in enumerate(
+        zip(stmt.rows, masked_descs, hash_descs, occ_indexes, strict=True)
     ):
+        kept_tx_id = copies.get(row_idx)
+        if kept_tx_id is not None:
+            if copy_links is not None:
+                copy_links.append(
+                    CopyLink(
+                        file_sha256=file_sha256,
+                        post_date=row.post_date.isoformat(),
+                        amount_cents=row.amount_cents,
+                        normalized_merchant=normalize_merchant(masked_desc),
+                        kept_tx_id=kept_tx_id,
+                    )
+                )
+            continue
         eff_tx_date = row.tx_date or row.post_date
         tx_status = TxStatus(row.status)
         dkey = dedupe_key(
@@ -373,6 +476,7 @@ def _import_statement(  # noqa: PLR0913
         )
 
     ins_count, dup_count = repos.insert_transactions(new_txs)
+    dup_count += len(copies)
 
     if recon_status == "mismatch":
         vault.append_audit(
@@ -498,7 +602,7 @@ def import_parsed(  # noqa: PLR0913
         )
 
 
-def import_parsed_in(  # noqa: PLR0913
+def import_parsed_in(  # noqa: PLR0913, PLR0915 - placement, then import, in one transaction
     vault: Vault,
     conn: sqlite3.Connection,
     parsed: ParseResult,
@@ -509,6 +613,7 @@ def import_parsed_in(  # noqa: PLR0913
     raw_bytes: bytes | None = None,
     inbox_mode: InboxMode | None = None,
     force_account_id: str | None = None,
+    copy_links: list[CopyLink] | None = None,
 ) -> ImportOutcome:
     """``import_parsed`` inside a write transaction the caller owns (nothing commits here)."""
     total_rows = sum(len(s.rows) for s in parsed.statements)
@@ -527,11 +632,10 @@ def import_parsed_in(  # noqa: PLR0913
     # Looked up among all accounts: re-import may return history to an account now closed.
     forced = repos.get_account(force_account_id) if force_account_id is not None else None
     resolved_pairs: list[tuple[int, AccountRow]] = []
+    learned_last4: list[tuple[str, str]] = []
 
     for idx, stmt in enumerate(parsed.statements):
-        acct = resolve_account(stmt.account_hint, accounts)
-        if forced is not None and (acct is None or stmt.account_hint.last4 is None):
-            acct = forced
+        acct, learn = _place(conn, accounts, stmt, forced=forced, file_sha256=parsed.file_sha256)
         if acct is None and auto_create_account and can_auto_create(stmt.account_hint, accounts):
             hint = stmt.account_hint
             acct = repos.create_account(
@@ -562,6 +666,13 @@ def import_parsed_in(  # noqa: PLR0913
                 recon_statuses=[],
             )
         resolved_pairs.append((idx, acct))
+        if learn is not None:
+            learned_last4.append((acct.account_id, learn))
+
+    # Only now that every statement has an account: remember printed numbers learned by
+    # content, so next month's file finds its account directly.
+    for account_id, last4 in learned_last4:
+        repos.learn_last4(account_id, last4)
 
     repos.upsert_ingestion_log(
         NewIngestionLog(
@@ -605,6 +716,7 @@ def import_parsed_in(  # noqa: PLR0913
             acct,
             file_sha256=parsed.file_sha256,
             categorizer=categorizer,
+            copy_links=copy_links,
         )
         statement_ids.append(result.statement_id)
         recon_statuses.append(result.recon_status)
