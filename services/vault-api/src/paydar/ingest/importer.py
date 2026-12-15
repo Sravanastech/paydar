@@ -53,13 +53,14 @@ from paydar.ledger.models import (
     AccountType,
     Direction,
     KindHint,
+    ReconResult,
     ReconRow,
     StatementFacts,
     TransferLine,
     TxStatus,
 )
 from paydar.ledger.money import user_cents
-from paydar.ledger.reconcile import reconcile
+from paydar.ledger.reconcile import reconcile, reconcile_positions
 from paydar.ledger.transfers import classify_direction, detect_transfer_pattern, match_transfers
 from paydar.logs import log_event
 from paydar.store.repos import (
@@ -312,6 +313,36 @@ class _StatementImport:
     rows_duplicate: int
 
 
+def _reconcile_statement(
+    stmt: ParsedStatement, acct: AccountRow, opening_cents: int | None
+) -> ReconResult:
+    """Bank and card statements: opening + rows = closing. Investments: positions add up."""
+    if stmt.holdings:
+        # Investments: market moves break opening + activity = closing; check the positions.
+        return reconcile_positions(
+            stmt.closing_balance_cents, [h.market_value_cents for h in stmt.holdings]
+        )
+    recon_rows = tuple(
+        ReconRow(
+            amount_cents=r.amount_cents,
+            post_date=r.post_date,
+            status=TxStatus(r.status),
+            kind_hint=KindHint(r.kind_hint),
+        )
+        for r in stmt.rows
+    )
+    return reconcile(
+        StatementFacts(
+            account_class=AccountClass(acct.account_class),
+            account_type=AccountType(acct.account_type),
+            opening_cents=opening_cents,
+            closing_cents=stmt.closing_balance_cents,
+            rows=recon_rows,
+            summary=stmt.summary,
+        )
+    )
+
+
 def _import_statement(  # noqa: PLR0913
     vault: Vault,
     conn: sqlite3.Connection,
@@ -331,25 +362,7 @@ def _import_statement(  # noqa: PLR0913
         stmt.period_start,
         stmt.opening_balance_cents,
     )
-    recon_rows = tuple(
-        ReconRow(
-            amount_cents=r.amount_cents,
-            post_date=r.post_date,
-            status=TxStatus(r.status),
-            kind_hint=KindHint(r.kind_hint),
-        )
-        for r in stmt.rows
-    )
-    recon_res = reconcile(
-        StatementFacts(
-            account_class=AccountClass(acct.account_class),
-            account_type=AccountType(acct.account_type),
-            opening_cents=opening_cents,
-            closing_cents=stmt.closing_balance_cents,
-            rows=recon_rows,
-            summary=stmt.summary,
-        )
-    )
+    recon_res = _reconcile_statement(stmt, acct, opening_cents)
     recon_status: ReconStatus = recon_res.status.value
 
     created_stmt = repos.create_statement(
@@ -369,6 +382,13 @@ def _import_statement(  # noqa: PLR0913
             holder_names_raw=_names_json(stmt.holder_names_hint),
         )
     )
+    if stmt.holdings:
+        repos.add_holdings(
+            created_stmt.statement_id,
+            acct.account_id,
+            stmt.period_end.isoformat(),
+            stmt.holdings,
+        )
 
     masked_descs = [mask_card_numbers(r.raw_description) for r in stmt.rows]
     hash_descs = [normalize_for_hash(d) for d in masked_descs]
