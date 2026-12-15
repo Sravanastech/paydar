@@ -36,6 +36,7 @@ _IGNORED_SUFFIXES: frozenset[str] = frozenset({".part", ".crdownload", ".tmp", "
 _MEDIA_TYPES: dict[str, str] = {
     ".ofx": "application/x-ofx",
     ".qfx": "application/x-ofx",
+    ".qbo": "application/x-ofx",
     ".csv": "text/csv",
     ".pdf": "application/pdf",
 }

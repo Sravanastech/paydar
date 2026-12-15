@@ -64,7 +64,7 @@ from paydar.store.vault import Vault
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[4] / "parser" / "profiles"
-_ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".csv", ".ofx", ".qfx"})
+_ALLOWED_UPLOAD_EXTENSIONS = frozenset({".pdf", ".csv", ".ofx", ".qfx", ".qbo"})
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 _YEAR_MONTH_LEN = 7
 _RECENT_TX_LIMIT = 50
@@ -254,7 +254,7 @@ def _validate_upload_filename(filename: str) -> str:
     if Path(name).suffix.lower() not in _ALLOWED_UPLOAD_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported file extension; allowed: .pdf, .csv, .ofx, .qfx",
+            detail="Unsupported file extension; allowed: .pdf, .csv, .ofx, .qfx, .qbo",
         )
     return name
 
