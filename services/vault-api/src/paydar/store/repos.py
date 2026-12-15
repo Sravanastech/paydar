@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from paydar_contracts.clock import Clock, SystemClock, utc_ts
 from paydar_contracts.ids import new_ulid
+from paydar_contracts.parse import ParsedHolding
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +105,21 @@ class StatementRow:
     recon_delta_cents: int | None
     created_at: str
     holder_names_raw: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HoldingRow:
+    holding_id: str
+    statement_id: str
+    account_id: str
+    as_of: str
+    symbol: str | None
+    description: str
+    security_type: str
+    quantity: str
+    unit_price: str | None
+    market_value_cents: int
+    cost_basis_cents: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -897,6 +913,64 @@ class Repos:
                 "SELECT * FROM statements ORDER BY period_end DESC"
             ).fetchall()
         return [_row_to_statement(r) for r in rows]
+
+    # -- Holdings --
+
+    def add_holdings(
+        self, statement_id: str, account_id: str, as_of: str, holdings: Sequence[ParsedHolding]
+    ) -> None:
+        self._conn.executemany(
+            """
+            INSERT INTO holdings (
+                holding_id, statement_id, account_id, as_of, symbol, description,
+                security_type, quantity, unit_price, market_value_cents, cost_basis_cents
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    new_ulid(self._clock),
+                    statement_id,
+                    account_id,
+                    as_of,
+                    h.symbol,
+                    h.description,
+                    h.security_type,
+                    h.quantity,
+                    h.unit_price,
+                    h.market_value_cents,
+                    h.cost_basis_cents,
+                )
+                for h in holdings
+            ],
+        )
+
+    def list_holdings(self, *, statement_id: str | None = None) -> list[HoldingRow]:
+        """Holdings of one statement, or of every statement, newest first."""
+        if statement_id is not None:
+            rows = self._conn.execute(
+                "SELECT * FROM holdings WHERE statement_id = ? ORDER BY market_value_cents DESC",
+                (statement_id,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM holdings ORDER BY as_of DESC, market_value_cents DESC"
+            ).fetchall()
+        return [
+            HoldingRow(
+                holding_id=str(r["holding_id"]),
+                statement_id=str(r["statement_id"]),
+                account_id=str(r["account_id"]),
+                as_of=str(r["as_of"]),
+                symbol=r["symbol"],
+                description=str(r["description"]),
+                security_type=str(r["security_type"]),
+                quantity=str(r["quantity"]),
+                unit_price=r["unit_price"],
+                market_value_cents=int(r["market_value_cents"]),
+                cost_basis_cents=r["cost_basis_cents"],
+            )
+            for r in rows
+        ]
 
     def update_statement_recon(
         self,
