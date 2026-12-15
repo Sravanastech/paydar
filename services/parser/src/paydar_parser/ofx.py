@@ -318,8 +318,12 @@ def parse_ofx(
             )
         )
 
+    from paydar_parser.ofx_invest import parse_investment_statements  # noqa: PLC0415
+
+    statements.extend(parse_investment_statements(body, institution_key=institution_key))
+
     if not statements:
-        msg = "No STMTRS or CCSTMTRS statement blocks found in OFX"
+        msg = "No STMTRS, CCSTMTRS or INVSTMTRS statement blocks found in OFX"
         raise ValueError(msg)
 
     file_format: FileFormat = "qfx" if name_hint.lower().endswith(".qfx") else "ofx"
