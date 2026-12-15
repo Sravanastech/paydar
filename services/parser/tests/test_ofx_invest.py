@@ -59,3 +59,10 @@ def test_a_reversed_dividend_takes_money_away() -> None:
     )
     (stmt,) = _parse(data).statements  # type: ignore[attr-defined]
     assert [r.amount_cents for r in stmt.rows if r.kind_hint == "interest"] == [-1_234]
+
+
+def test_a_short_position_is_a_negative_holding() -> None:
+    data = _FIX.read_bytes().replace(b"<POSTYPE>LONG<UNITS>15", b"<POSTYPE>SHORT<UNITS>15")
+    (stmt,) = _parse(data).statements  # type: ignore[attr-defined]
+    exmp = next(h for h in stmt.holdings if h.symbol == "EXMP")
+    assert (exmp.quantity, exmp.market_value_cents) == ("-15", -281_135)

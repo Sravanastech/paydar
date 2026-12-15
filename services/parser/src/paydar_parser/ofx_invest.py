@@ -104,6 +104,9 @@ def _holdings(block: str, securities: dict[str, tuple[str | None, str]]) -> list
                 msg = "investment position missing UNITS or MKTVAL"
                 raise ValueError(msg)
             price = _decimal(_extract_tag(pos, "UNITPRICE"))
+            if (_extract_tag(pos, "POSTYPE") or "").upper() == "SHORT" and value > 0:
+                # A short position is owed, not owned: some brokers still print it positive.
+                units, value = -abs(units), -value
             ticker, name = securities.get(
                 uid, (None, f"Security {uid[-4:]}" if uid else "Security")
             )
