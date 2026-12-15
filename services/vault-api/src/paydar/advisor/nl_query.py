@@ -802,6 +802,24 @@ def _match_by_domains(
     return labels, matched
 
 
+def _match_named_merchants(
+    txs: Sequence[TransactionView],
+    q_lower: str,
+) -> tuple[list[str], list[TransactionView]]:
+    """Merchants the question names as whole words ("Whole Foods", "Netflix").
+
+    A named merchant is more specific than a topic word inside it ("foods" is not food).
+    """
+    labels: list[str] = []
+    for merch in sorted({tx.normalized_merchant.lower() for tx in txs}, key=len, reverse=True):
+        if len(merch) < _MIN_TOKEN_LEN or any(merch in label for label in labels):
+            continue
+        if re.search(rf"(?<![a-z0-9]){re.escape(merch)}(?![a-z0-9])", q_lower):
+            labels.append(merch)
+    matched = [tx for tx in txs if tx.normalized_merchant.lower() in labels]
+    return labels, matched
+
+
 def _match_exact_entities(
     txs: Sequence[TransactionView],
     q_lower: str,
@@ -872,7 +890,7 @@ def _match_stemmed_tokens(
     return labels, matched
 
 
-def match_transactions_nl(
+def match_transactions_nl(  # noqa: PLR0911 - one return per matching tier, most specific first
     all_txs: Sequence[TransactionView],
     question: str,
     *,
@@ -895,6 +913,10 @@ def match_transactions_nl(
                 prev_lower = content.lower()
                 domains = _match_domains(prev_lower, set(re.findall(r"[a-z0-9]+", prev_lower)))
                 break
+
+    named_labels, named = _match_named_merchants(non_transfer_txs, q_lower)
+    if named:
+        return _build_match_summary(", ".join(named_labels), period_label, named)
 
     if domains:
         labels, matched = _match_by_domains(non_transfer_txs, domains)
