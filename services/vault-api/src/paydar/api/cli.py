@@ -28,7 +28,9 @@ from paydar.ops.data_check import run_data_check
 from paydar.ops.data_check import summary_lines as data_check_lines
 from paydar.ops.doctor import run_doctor
 from paydar.ops.import_audit import render_report, run_import_audit, summary_lines
+from paydar.ops.month_grid import GridError
 from paydar.ops.reimport import ReimportBlocked, ReimportResult, plan_reimport, run_reimport
+from paydar.ops.savetrack import build_savetrack
 from paydar.store.repos import Repos
 from paydar.store.vault import Vault
 
@@ -101,6 +103,14 @@ def _add_check_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser])
         help="Check that what Paydar shows is complete and right (read-only)",
     )
     p_check.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
+
+    p_save = sub.add_parser(
+        "savetrack",
+        help="Fill a dated copy of the SaveTrack template with month-end balances",
+    )
+    p_save.add_argument("--template", type=Path, required=True, help="savetrack-template.xlsx")
+    p_save.add_argument("--out", type=Path, default=None, help="Folder (default: the template's)")
+    p_save.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
 
     p_shape = sub.add_parser(
         "pdf-shape",
@@ -452,6 +462,35 @@ def _cmd_data_check(paths: PaydarPaths) -> int:
     return 0 if report.status == "green" else 1
 
 
+def _cmd_savetrack(paths: PaydarPaths, args: argparse.Namespace) -> int:
+    template = Path(args.template)
+    if not template.is_file():
+        print("Template not found.", file=sys.stderr)
+        return 1
+    vault = _open_and_unlock(paths)
+    try:
+        result = build_savetrack(vault, template, out_dir=args.out)
+    except GridError as exc:
+        print(f"Template not usable: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        vault.lock()
+    for row, count in result.accounts_by_row.items():
+        print(f"{row}: {count} account(s)")
+    print(f"Months filled: {result.months_filled}")
+    if result.accounts_not_placed:
+        print(f"Accounts with no row in the template: {result.accounts_not_placed}")
+    if result.rows_missing_in_template:
+        print(f"Rows not in the template, left out: {', '.join(result.rows_missing_in_template)}")
+    if result.values_from_failed_math:
+        print(
+            f"Values from statements whose math failed: {result.values_from_failed_math}"
+            " (run paydar data-check)"
+        )
+    print(f"Saved (keep private): {result.path}")
+    return 0
+
+
 def _cmd_pdf_shape(args: argparse.Namespace) -> int:
     try:
         lines = shape_file(Path(args.file))
@@ -592,6 +631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reimport": lambda: _cmd_reimport(paths, args),
         "data-check": lambda: _cmd_data_check(paths),
         "pdf-shape": lambda: _cmd_pdf_shape(args),
+        "savetrack": lambda: _cmd_savetrack(paths, args),
     }
     handler = handlers.get(str(args.command))
     return handler() if handler is not None else 1
