@@ -24,7 +24,12 @@ from paydar.store.vault import Vault
 DAY = 28
 TEMPLATE_SETTING = "savetrack_template"
 LOAN_ROW = "Loan"
+IRA_ROW = "IRA"
 DEBT_SECTION = "EXPENSE ACCOUNTS"
+ASSET_SECTION = "INCOME ACCOUNTS"
+_WORKPLACE = re.compile(
+    r"\b(401\s*\(?k\)?|403\s*\(?b\)?|457|tsp|netbenefits|workplace)", re.IGNORECASE
+)
 
 _CAR = re.compile(
     r"\b(auto|car|vehicle|motors?|hyundai|toyota|honda|ford|kia|tesla|nissan|chevrolet|chevy|"
@@ -36,6 +41,7 @@ _ROW_BY_TYPE = {
     "savings": "Savings",
     "cash": "Savings",
     "brokerage_cash": "Brokerage",
+    "brokerage": "Brokerage",
     "credit_card": "Credit card",
     "mortgage": LOAN_ROW,
 }
@@ -55,6 +61,9 @@ class SaveTrackResult:
 
 def row_for(account: AccountRow) -> str | None:
     """The template row an account adds into, or None when no row fits it."""
+    if account.account_type == "retirement":
+        named = f"{account.display_label} {account.institution_key}".replace("_", " ")
+        return "401k" if _WORKPLACE.search(named) else IRA_ROW
     if account.account_type == "loan":
         named = f"{account.display_label} {account.institution_key}".replace("_", " ")
         return "Car loan" if _CAR.search(named) else LOAN_ROW
@@ -124,7 +133,10 @@ def build_savetrack(
             if covering and not any(p.trusted for p in covering if p.closing_cents is not None):
                 from_failed_math += 1
 
-    filled = fill_grid(data, dict(values), add_rows={LOAN_ROW: DEBT_SECTION})
+    add_rows = {LOAN_ROW: DEBT_SECTION}
+    if placed[IRA_ROW]:
+        add_rows[IRA_ROW] = ASSET_SECTION
+    filled = fill_grid(data, dict(values), add_rows=add_rows)
     path, fd = _dated_path(out_dir or template.parent, today or date.today())
     with os.fdopen(fd, "wb") as handle:
         handle.write(filled)

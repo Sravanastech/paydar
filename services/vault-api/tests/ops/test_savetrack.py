@@ -139,6 +139,10 @@ def test_fills_month_end_balances_into_a_dated_private_copy(tmp_path: Path) -> N
         ("loan", "Sofi Loan", "sofi", "Loan"),
         ("mortgage", "Home", "rocket", "Loan"),
         ("credit_card", "Gold", "amex", "Credit card"),
+        ("brokerage", "Individual", "fidelity", "Brokerage"),
+        ("retirement", "NetBenefits 401(k)", "fidelity", "401k"),
+        ("retirement", "Workplace savings", "fidelity", "401k"),
+        ("retirement", "Roth IRA", "robinhood", "IRA"),
     ],
 )
 def test_row_for(account_type: str, label: str, institution: str, row: str) -> None:
@@ -170,3 +174,22 @@ def test_cli_prints_counts_only(
     assert "Checking: 1 account(s)" in out
     assert "Saved (keep private):" in out
     assert "$" not in out
+
+
+def test_brokerage_row_from_an_investment_download(tmp_path: Path) -> None:
+    paths = PaydarPaths(tmp_path / "home")
+    paths.ensure_layout()
+    vault, _ = Vault.init_new(paths, _PASS, kdf=KdfParams(m_kib=8192, t=1, p=1))
+    vault.unlock(_PASS)
+    try:
+        qfx = _SYN / "synthbroker/brokerage/2026-07.qfx"
+        (paths.inbox / "synthbroker-2026-07.qfx").write_bytes(qfx.read_bytes())
+        scan_and_import_inbox(
+            vault, paths, auto_create_account=True, profiles_dir=_PROFILES, mode="retain"
+        )
+        result = build_savetrack(vault, _template(tmp_path / "t.xlsx"), today=date(2026, 12, 14))
+    finally:
+        vault.lock()
+    # 6,128.49 on Jul 31, less the 2.50 fee charged after the 28th.
+    assert _values(result.path)["I6"] == "6130.99"
+    assert result.accounts_by_row == {"Brokerage": 1}
