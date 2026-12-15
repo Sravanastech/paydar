@@ -493,7 +493,7 @@
     } else if (tabName === "advisor") {
       renderAdvisor();
     } else if (tabName === "budgets") {
-      if (!state.budget.month) state.budget.month = currentMonthKey();
+      if (!state.budget.month) state.budget.month = latestDataMonthKey();
       loadBudgets();
     } else if (tabName === "goals") {
       loadGoals();
@@ -3090,6 +3090,13 @@
   function centsToInputValue(cents) {
     const n = Math.abs(Math.trunc(Number(cents) || 0));
     return `${Math.floor(n / 100)}.${String(n % 100).padStart(2, "0")}`;
+  }
+
+  // The month of the newest imported data, so Budgets opens where the numbers are.
+  function latestDataMonthKey() {
+    const asOf = String((state.dashboard && state.dashboard.as_of) || "");
+    const now = currentMonthKey();
+    return /^\d{4}-\d{2}/.test(asOf) && asOf.slice(0, 7) < now ? asOf.slice(0, 7) : now;
   }
 
   function currentMonthKey() {
