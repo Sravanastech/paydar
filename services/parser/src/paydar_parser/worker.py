@@ -1,10 +1,20 @@
-"""Isolated parser worker entrypoint."""
+"""Parser worker: every statement file is parsed in a locked-down child process.
+
+The child gets no vault key and no inherited environment, cannot open network connections
+or write files (macOS sandbox-exec), and runs under CPU, memory and wall-clock limits. It
+returns only a ParseResult/ParseError as JSON, which the parent re-validates.
+"""
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
+import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 from paydar_contracts.parse import ParseError, ParseResult
@@ -97,7 +107,7 @@ def _parse_pdf_bytes(
         return ParseError(job_id=job_id, error_code="parse_failed")
 
 
-def parse_file(  # noqa: PLR0913
+def parse_file_in_process(  # noqa: PLR0913
     path: Path,
     *,
     job_id: str,
@@ -106,7 +116,7 @@ def parse_file(  # noqa: PLR0913
     max_bytes: int = 25 * 1024 * 1024,
     password: str | None = None,
 ) -> ParseResult | ParseError:
-    """Validate and parse a statement file in isolation."""
+    """Validate and parse a statement file in this process. Only the sandbox child calls this."""
     checked = _read_checked_bytes(
         path,
         job_id=job_id,
@@ -146,3 +156,119 @@ def parse_file(  # noqa: PLR0913
         file_sha256=actual_sha256,
         profiles_dir=resolved_profiles_dir,
     )
+
+
+_TIMEOUT_S = 120.0
+_CPU_LIMIT_S = 120
+_MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+_SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Reads stay allowed (Python must load its libraries); network and every file write are denied.
+_SANDBOX_PROFILE = """(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write-data (literal "/dev/null"))
+"""
+
+
+def sandbox_prefix() -> list[str]:
+    """The OS sandbox wrapper for the child, or [] where none is available."""
+    if sys.platform == "darwin" and shutil.which(_SANDBOX_EXEC):
+        return [_SANDBOX_EXEC, "-p", _SANDBOX_PROFILE]
+    return []
+
+
+def child_argv() -> list[str]:
+    # -I: ignore PYTHON* env vars, user site and cwd on sys.path. -B: no .pyc writes.
+    return [*sandbox_prefix(), sys.executable, "-I", "-B", "-m", "paydar_parser.worker"]
+
+
+def run_child(
+    argv: list[str], request: dict[str, object], *, job_id: str, timeout_s: float
+) -> ParseResult | ParseError:
+    """Run one child with an empty environment; anything but a valid result is an error."""
+    try:
+        proc = subprocess.run(  # noqa: S603  (argv is fixed, never user input)
+            argv,
+            input=json.dumps(request).encode("utf-8"),
+            capture_output=True,
+            env={},
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ParseError(job_id=job_id, error_code="rejected_limits")
+    except OSError:
+        return ParseError(job_id=job_id, error_code="internal_error")
+    # stderr is dropped unread: library messages there can quote statement text.
+    if proc.returncode != 0 or len(proc.stdout) > _MAX_OUTPUT_BYTES:
+        return ParseError(
+            job_id=job_id, error_code="rejected_limits" if proc.returncode < 0 else "internal_error"
+        )
+    try:
+        envelope = json.loads(proc.stdout)
+        if "result" in envelope:
+            out: ParseResult | ParseError = ParseResult.model_validate(envelope["result"])
+        else:
+            out = ParseError.model_validate(envelope["error"])
+    except (ValueError, KeyError, TypeError):
+        return ParseError(job_id=job_id, error_code="internal_error")
+    if out.job_id != job_id:
+        return ParseError(job_id=job_id, error_code="internal_error")
+    return out
+
+
+def parse_file(  # noqa: PLR0913
+    path: Path,
+    *,
+    job_id: str,
+    expected_sha256: str | None = None,
+    profiles_dir: Path | None = None,
+    max_bytes: int = 25 * 1024 * 1024,
+    password: str | None = None,
+) -> ParseResult | ParseError:
+    """Validate and parse a statement file in a sandboxed child process."""
+    request: dict[str, object] = {
+        "path": str(path.absolute()),
+        "job_id": job_id,
+        "expected_sha256": expected_sha256,
+        "profiles_dir": str(profiles_dir.resolve()) if profiles_dir is not None else None,
+        "max_bytes": max_bytes,
+        "password": password,  # over stdin only, never argv or env
+    }
+    return run_child(child_argv(), request, job_id=job_id, timeout_s=_TIMEOUT_S)
+
+
+def _apply_limits() -> None:
+    import resource  # noqa: PLC0415  (POSIX only; the child is the only user)
+
+    resource.setrlimit(resource.RLIMIT_CPU, (_CPU_LIMIT_S, _CPU_LIMIT_S))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    # macOS does not enforce address-space limits; best effort there, enforced on Linux.
+    with contextlib.suppress(ValueError, OSError):
+        resource.setrlimit(resource.RLIMIT_AS, (_MEMORY_LIMIT_BYTES, _MEMORY_LIMIT_BYTES))
+
+
+def _child_main() -> int:
+    _apply_limits()
+    req = json.loads(sys.stdin.buffer.read())
+    job_id = str(req["job_id"])
+    try:
+        out = parse_file_in_process(
+            Path(req["path"]),
+            job_id=job_id,
+            expected_sha256=req["expected_sha256"],
+            profiles_dir=Path(req["profiles_dir"]) if req["profiles_dir"] else None,
+            max_bytes=int(req["max_bytes"]),
+            password=req["password"],
+        )
+    except Exception:
+        out = ParseError(job_id=job_id, error_code="parse_failed")
+    key = "result" if isinstance(out, ParseResult) else "error"
+    sys.stdout.buffer.write(json.dumps({key: out.model_dump(mode="json")}).encode("utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_child_main())
