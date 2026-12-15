@@ -3327,6 +3327,10 @@
     els.forecastMin.textContent = formatCents(minCents);
     els.forecastMin.classList.toggle("text-rose", minCents < 0);
     els.forecastSubtitle.textContent = `Next ${data.days} days from ${formatShortDate(data.as_of, true)} · starting at ${formatCents(data.start_balance_cents)}`;
+    const notes = data.start_balance_notes || [];
+    if (notes.length) {
+      els.forecastSubtitle.textContent += ` · starting balance may be off: ${notes.join("; ")}`;
+    }
     els.forecastSubtitle.classList.add("money");
 
     if (data.first_below_threshold) {

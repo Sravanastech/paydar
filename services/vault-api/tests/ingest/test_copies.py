@@ -12,9 +12,10 @@ from paydar.categorize.rules import apply_correction_and_learn
 from paydar.crypto.envelope import KdfParams
 from paydar.ingest import importer as importer_mod
 from paydar.ingest.absorb import scan_and_import_inbox
+from paydar.ingest.importer import CopyLink
 from paydar.ledger.copies import Row, pair_copies
 from paydar.ops.data_check import run_data_check
-from paydar.ops.reimport import run_reimport
+from paydar.ops.reimport import _same_merchant_first, run_reimport
 from paydar.store.repos import Repos
 from paydar.store.vault import Vault
 from paydar_contracts.folder import PaydarPaths
@@ -324,3 +325,22 @@ def test_one_account_threshold(shared: int, considered: int, total: int, same: b
     from paydar.ingest.copies import looks_like_one_account  # noqa: PLC0415
 
     assert looks_like_one_account(shared, considered, total) is same
+
+
+def test_a_moved_review_prefers_the_kept_row_with_the_same_merchant() -> None:
+    """Two kept rows share a day and amount: the review goes to the one from the same shop."""
+    links = [
+        CopyLink("sha", "2026-07-03", -500, "starbucks", "tx_coffee"),
+        CopyLink("sha", "2026-07-03", -500, "shell", "tx_fuel"),
+        CopyLink("sha", "2026-07-03", -500, "starbucks", "tx_coffee_2"),
+    ]
+    assert [lk.kept_tx_id for lk in _same_merchant_first(links, "shell")] == [
+        "tx_fuel",
+        "tx_coffee",
+        "tx_coffee_2",
+    ]
+    assert [lk.kept_tx_id for lk in _same_merchant_first(links, "target")] == [
+        "tx_coffee",
+        "tx_fuel",
+        "tx_coffee_2",
+    ]

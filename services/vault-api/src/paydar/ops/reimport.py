@@ -257,6 +257,11 @@ _PASSES: tuple[_KeyFn, ...] = (
 )
 
 
+def _same_merchant_first(options: list[CopyLink], merchant: str) -> list[CopyLink]:
+    """Kept rows with the skipped row's merchant come first; the rest keep their order."""
+    return sorted(options, key=lambda lk: lk.normalized_merchant != merchant)
+
+
 def _restore(
     conn: sqlite3.Connection,
     snapshot: list[_Annotation],
@@ -290,7 +295,7 @@ def _restore(
     still = []
     for ann in pending:
         options = links.get((ann.file_id, ann.post_date, ann.amount_cents), [])
-        options = sorted(options, key=lambda lk: lk.normalized_merchant != ann.merchant)
+        options = _same_merchant_first(options, ann.merchant)
         tx_id = next(
             (
                 lk.kept_tx_id

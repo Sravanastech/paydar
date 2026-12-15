@@ -102,6 +102,7 @@ class Forecast:
     min_balance_cents: int
     daily: tuple[ForecastDay, ...]
     events: tuple[ForecastEvent, ...]
+    start_balance_notes: tuple[str, ...] = ()
 
 
 def classify_cadence(cadence_days: int) -> Cadence | None:
@@ -366,9 +367,10 @@ def build_forecast(  # noqa: PLR0913
     transfer_category_ids: frozenset[str] = _DEFAULT_TRANSFER_CATEGORIES,
 ) -> Forecast:
     """Project the daily liquid balance for ``days`` days after ``as_of``."""
-    start_balance = compute_safe_to_spend(
+    start = compute_safe_to_spend(
         accounts=accounts, statements=statements, transactions=(), as_of=as_of
-    ).liquid_balance_cents
+    )
+    start_balance = start.liquid_balance_cents
     series = _all_series(accounts, transactions, payroll, as_of, transfer_category_ids)
     events = _events(series, as_of + timedelta(days=1), as_of + timedelta(days=days))
 
@@ -402,6 +404,7 @@ def build_forecast(  # noqa: PLR0913
         min_balance_cents=min_balance,
         daily=tuple(daily),
         events=events,
+        start_balance_notes=start.provisional_reasons,
     )
 
 

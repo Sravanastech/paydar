@@ -181,6 +181,27 @@ def test_forecast_flags_first_negative_day() -> None:
     assert forecast.min_balance_cents == -50_000
 
 
+def test_forecast_says_when_its_starting_balance_is_old() -> None:
+    fresh = build_forecast(
+        accounts=[_account()],
+        statements=[_statement(100_000)],
+        transactions=(),
+        payroll=None,
+        as_of=date(2026, 11, 15),
+        days=30,
+    )
+    old = build_forecast(
+        accounts=[_account()],
+        statements=[_statement(100_000, period_end="2026-06-30")],
+        transactions=(),
+        payroll=None,
+        as_of=date(2026, 11, 15),
+        days=30,
+    )
+    assert fresh.start_balance_notes == ()
+    assert old.start_balance_notes == ("Checking: statement data is stale",)
+
+
 def test_forecast_threshold_above_zero() -> None:
     forecast = build_forecast(
         accounts=[_account()],
