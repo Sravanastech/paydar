@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 import sqlite3
+import threading
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +47,7 @@ from paydar.crypto.lockstate import VaultLocked
 from paydar.crypto.throttle import UnlockThrottled
 from paydar.ingest.absorb import scan_and_import_inbox
 from paydar.ingest.accounts import new_account_for
+from paydar.ingest.watcher import InboxWatcher
 from paydar.insights.alerts import refresh_alerts
 from paydar.insights.investments import latest_investments
 from paydar.insights.safe_to_spend import compute_dashboard_insights
@@ -301,8 +303,13 @@ def create_app(  # noqa: PLR0915
     *,
     profiles_dir: Path | None = None,
     kdf: KdfParams | None = None,
+    watch_seconds: float = 0,
 ) -> FastAPI:
-    """Create the local-only FastAPI application bound to a PaydarPaths root."""
+    """Create the local-only FastAPI application bound to a PaydarPaths root.
+
+    With ``watch_seconds`` > 0 the app carries an Inbox watcher (``app.state.inbox_watcher``)
+    for the caller to start: it scans new files while the vault is unlocked.
+    """
     app = FastAPI(title="Paydar Vault API", docs_url=None, redoc_url=None, openapi_url=None)
     state = _AppState(paths)
     api = APIRouter()
@@ -632,34 +639,32 @@ def create_app(  # noqa: PLR0915
             "include_in_sts": acct.include_in_sts,
         }
 
-    @api.post("/inbox/scan")
-    def post_inbox_scan(body: InboxScanBody) -> dict[str, Any]:
-        vault = state.require_unlocked()
-        try:
+    scan_lock = threading.Lock()
+
+    def run_scan(vault: Vault, mode: InboxMode, auto_create_accounts: bool) -> dict[str, Any]:
+        """One Inbox scan at a time, whether from the button or the watcher."""
+        with scan_lock:
             outcomes = scan_and_import_inbox(
                 vault,
                 paths,
                 profiles_dir=resolved_profiles_dir,
-                mode=body.mode,
-                auto_create_account=body.auto_create_accounts,
+                mode=mode,
+                auto_create_account=auto_create_accounts,
             )
-        except VaultLocked as exc:
-            raise HTTPException(status_code=423, detail="Vault is locked") from exc
-        # Rules learned since older rows were imported apply to them too.
-        reapply_categorization(vault)
-        refresh_alerts(vault, datetime.now(UTC).date())
-        # Every scan that brings data in is checked, so a wrong number never goes unnoticed.
-        # The import is already saved: a failing check must not make the scan look failed.
-        check = None
-        if outcomes:
-            try:
-                check = run_data_check(vault)
-            except Exception:
-                log_event(_LOG, "data_check_failed", level="error")
-
-        with vault.read() as conn:
-            repos = Repos(conn)
-            logs = {o.file_sha256: repos.get_ingestion_log(o.file_sha256) for o in outcomes}
+            # Rules learned since older rows were imported apply to them too.
+            reapply_categorization(vault)
+            refresh_alerts(vault, datetime.now(UTC).date())
+            # Every scan that brings data in is checked, so a wrong number never goes
+            # unnoticed. The import is already saved: a failing check must not fail the scan.
+            check = None
+            if outcomes:
+                try:
+                    check = run_data_check(vault)
+                except Exception:
+                    log_event(_LOG, "data_check_failed", level="error")
+            with vault.read() as conn:
+                repos = Repos(conn)
+                logs = {o.file_sha256: repos.get_ingestion_log(o.file_sha256) for o in outcomes}
         return {
             "files_processed": len(outcomes),
             "rows_inserted": sum(o.rows_inserted for o in outcomes),
@@ -674,6 +679,29 @@ def create_app(  # noqa: PLR0915
                 {"status": check.status, "counts": check.counts()} if check is not None else None
             ),
         }
+
+    @api.post("/inbox/scan")
+    def post_inbox_scan(body: InboxScanBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            return run_scan(vault, body.mode, body.auto_create_accounts)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+
+    if watch_seconds > 0:
+
+        def watched_scan() -> None:
+            vault = state.vault
+            if vault is not None and vault.is_unlocked:
+                result = run_scan(vault, "retain", auto_create_accounts=True)
+                log_event(_LOG, "inbox_auto_scan", files=result["files_processed"])
+
+        app.state.inbox_watcher = InboxWatcher(
+            paths.inbox,
+            interval_s=watch_seconds,
+            ready=lambda: state.vault is not None and state.vault.is_unlocked,
+            scan=watched_scan,
+        )
 
     @api.get("/trends", responses={423: {"description": "Vault is locked"}})
     def get_trends(months: int = Query(default=12, ge=1, le=36)) -> dict[str, Any]:
