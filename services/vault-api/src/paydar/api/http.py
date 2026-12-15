@@ -649,10 +649,19 @@ def create_app(  # noqa: PLR0915
             except Exception:
                 log_event(_LOG, "data_check_failed", level="error")
 
+        with vault.read() as conn:
+            repos = Repos(conn)
+            logs = {o.file_sha256: repos.get_ingestion_log(o.file_sha256) for o in outcomes}
         return {
             "files_processed": len(outcomes),
             "rows_inserted": sum(o.rows_inserted for o in outcomes),
-            "outcomes": [o.model_dump() for o in outcomes],
+            "outcomes": [
+                {
+                    **o.model_dump(),
+                    "filename": log.source_name_hint if (log := logs[o.file_sha256]) else None,
+                }
+                for o in outcomes
+            ],
             "data_check": (
                 {"status": check.status, "counts": check.counts()} if check is not None else None
             ),

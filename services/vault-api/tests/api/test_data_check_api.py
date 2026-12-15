@@ -77,6 +77,7 @@ def test_scan_reports_check_and_endpoint_explains_it(tmp_path: Path) -> None:
     scan = client.post(
         "/api/v1/inbox/scan", json={"mode": "retain", "auto_create_accounts": True}
     ).json()
+    assert sorted(o["filename"] for o in scan["outcomes"]) == ["aug.pdf", "jul.pdf"]
     assert scan["data_check"]["status"] == "red"
     assert scan["data_check"]["counts"]["balance_chain_breaks"] == 1
 
