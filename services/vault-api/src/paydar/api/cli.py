@@ -15,6 +15,7 @@ from pathlib import Path
 
 import uvicorn
 from paydar_contracts.folder import PaydarPaths
+from paydar_parser.worker import ShapeError, shape_file
 
 from paydar.api.http import create_app, export_openapi
 from paydar.ingest.absorb import scan_and_import_inbox
@@ -94,6 +95,21 @@ def _add_reimport_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser
     p_reimp.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
 
 
+def _add_check_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_check = sub.add_parser(
+        "data-check",
+        help="Check that what Paydar shows is complete and right (read-only)",
+    )
+    p_check.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
+
+    p_shape = sub.add_parser(
+        "pdf-shape",
+        help="Print a PDF's layout with names, numbers and holdings hidden (safe to share)",
+    )
+    p_shape.add_argument("file", type=Path, help="A PDF statement")
+    p_shape.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="paydar", description="Paydar local encrypted finance CLI"
@@ -166,11 +182,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     _add_reimport_parser(sub)
 
-    p_check = sub.add_parser(
-        "data-check",
-        help="Check that what Paydar shows is complete and right (read-only)",
-    )
-    p_check.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
+    _add_check_parsers(sub)
 
     p_openapi = sub.add_parser("openapi", help="Print the /api/v1 OpenAPI contract as JSON")
     p_openapi.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
@@ -440,6 +452,19 @@ def _cmd_data_check(paths: PaydarPaths) -> int:
     return 0 if report.status == "green" else 1
 
 
+def _cmd_pdf_shape(args: argparse.Namespace) -> int:
+    try:
+        lines = shape_file(Path(args.file))
+    except ShapeError as exc:
+        print(f"Could not read the layout: {exc}", file=sys.stderr)
+        return 1
+    print("# Paydar PDF shape: listed words kept, digits shown as 9, other words as x / X.")
+    print("# Read it before sharing. Nothing else from the file is printed.")
+    for line in lines:
+        print(line)
+    return 0
+
+
 def _write_unmatched_report(paths: PaydarPaths, result: ReimportResult) -> Path | None:
     if not result.annotations_unmatched:
         return None
@@ -566,6 +591,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "audit-imports": lambda: _cmd_audit_imports(paths, args),
         "reimport": lambda: _cmd_reimport(paths, args),
         "data-check": lambda: _cmd_data_check(paths),
+        "pdf-shape": lambda: _cmd_pdf_shape(args),
     }
     handler = handlers.get(str(args.command))
     return handler() if handler is not None else 1

@@ -27,6 +27,7 @@ from paydar_parser.pdf_parser import (
     PdfPasswordRequired,
     parse_pdf,
 )
+from paydar_parser.shape import pdf_shape
 from paydar_parser.sniff import detect_format, pdf_is_encrypted
 
 _DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "profiles"
@@ -240,6 +241,44 @@ def parse_file(  # noqa: PLR0913
     return run_child(child_argv(), request, job_id=job_id, timeout_s=_TIMEOUT_S)
 
 
+class ShapeError(Exception):
+    """The file could not be shaped; the message is an error code, never file text."""
+
+
+def _shape_in_process(path: Path, max_bytes: int) -> list[str]:
+    checked = _read_checked_bytes(path, job_id="shape", expected_sha256=None, max_bytes=max_bytes)
+    if isinstance(checked, ParseError):
+        raise ShapeError(checked.error_code)
+    data, _ = checked
+    if detect_format(data, path.name) != "pdf":
+        raise ShapeError("not_pdf")
+    if pdf_is_encrypted(data):
+        raise ShapeError("needs_password")
+    return pdf_shape(data)
+
+
+def shape_file(path: Path, *, max_bytes: int = 25 * 1024 * 1024) -> list[str]:
+    """Redacted layout of a PDF, read in the same sandboxed child as parsing."""
+    request = {"mode": "shape", "path": str(path.absolute()), "max_bytes": max_bytes}
+    try:
+        proc = subprocess.run(  # noqa: S603  (argv is fixed, never user input)
+            child_argv(),
+            input=json.dumps(request).encode("utf-8"),
+            capture_output=True,
+            env={},
+            timeout=_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ShapeError("rejected_limits") from exc
+    if proc.returncode != 0 or len(proc.stdout) > _MAX_OUTPUT_BYTES:
+        raise ShapeError("internal_error")
+    envelope = json.loads(proc.stdout)
+    if "error" in envelope:
+        raise ShapeError(str(envelope["error"]))
+    return [str(line) for line in envelope["shape"]]
+
+
 def _apply_limits() -> None:
     import resource  # noqa: PLC0415  (POSIX only; the child is the only user)
 
@@ -253,6 +292,17 @@ def _apply_limits() -> None:
 def _child_main() -> int:
     _apply_limits()
     req = json.loads(sys.stdin.buffer.read())
+    if req.get("mode") == "shape":
+        try:
+            body: dict[str, object] = {
+                "shape": _shape_in_process(Path(req["path"]), int(req["max_bytes"]))
+            }
+        except ShapeError as exc:
+            body = {"error": str(exc)}
+        except Exception:
+            body = {"error": "parse_failed"}
+        sys.stdout.buffer.write(json.dumps(body).encode("utf-8"))
+        return 0
     job_id = str(req["job_id"])
     try:
         out = parse_file_in_process(
