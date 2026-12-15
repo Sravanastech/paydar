@@ -182,7 +182,7 @@ def test_brokerage_row_from_an_investment_download(tmp_path: Path) -> None:
     vault, _ = Vault.init_new(paths, _PASS, kdf=KdfParams(m_kib=8192, t=1, p=1))
     vault.unlock(_PASS)
     try:
-        qfx = _SYN / "synthbroker/brokerage/2026-07.qfx"
+        qfx = _REPO / "services/parser/tests/data/synthbroker-2026-07.qfx"
         (paths.inbox / "synthbroker-2026-07.qfx").write_bytes(qfx.read_bytes())
         scan_and_import_inbox(
             vault, paths, auto_create_account=True, profiles_dir=_PROFILES, mode="retain"

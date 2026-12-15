@@ -11,7 +11,7 @@ from paydar.crypto.envelope import KdfParams
 from paydar_contracts.folder import PaydarPaths
 
 _PASS = "investments-api-passphrase"  # noqa: S105 - test fixture
-_QFX = Path(__file__).resolve().parents[4] / "fixtures/synthetic/synthbroker/brokerage/2026-07.qfx"
+_QFX = Path(__file__).resolve().parents[4] / "services/parser/tests/data/synthbroker-2026-07.qfx"
 
 
 def test_investments_endpoint(tmp_path: Path) -> None:

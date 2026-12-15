@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 from paydar_parser.ofx import parse_ofx
 
-_FIX = Path(__file__).resolve().parents[3] / "fixtures/synthetic/synthbroker/brokerage/2026-07.qfx"
+_REPO = Path(__file__).resolve().parents[3]
+_FIX = _REPO / "services/parser/tests/data/synthbroker-2026-07.qfx"
 
 
 def _parse(data: bytes) -> object:
@@ -46,7 +47,7 @@ def test_bad_numbers_are_refused_not_guessed() -> None:
 
 
 def test_bank_files_still_parse_without_holdings() -> None:
-    bank = Path(_FIX).parents[2] / "synthbank/checking/2026-07.ofx"
+    bank = _REPO / "fixtures/synthetic/synthbank/checking/2026-07.ofx"
     (stmt,) = _parse(bank.read_bytes()).statements  # type: ignore[attr-defined]
     assert stmt.holdings == []
     assert stmt.account_hint.account_type == "checking"

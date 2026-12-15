@@ -13,7 +13,7 @@ from paydar.store.vault import Vault
 from paydar_contracts.folder import PaydarPaths
 
 _REPO = Path(__file__).resolve().parents[4]
-_QFX = _REPO / "fixtures/synthetic/synthbroker/brokerage/2026-07.qfx"
+_QFX = _REPO / "services/parser/tests/data/synthbroker-2026-07.qfx"
 _PROFILES = _REPO / "services/parser/profiles"
 _PASS = "investments-passphrase"  # noqa: S105
 
