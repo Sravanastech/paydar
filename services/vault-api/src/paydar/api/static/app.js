@@ -84,6 +84,8 @@
     forecastThreshold: document.getElementById("forecast-threshold"),
     forecastEvents: document.getElementById("forecast-events"),
     dataCheckPill: document.getElementById("data-check-pill"),
+    trendsCard: document.getElementById("trends-card"),
+    trendsBody: document.getElementById("trends-body"),
     investmentsCard: document.getElementById("investments-card"),
     investmentsTotal: document.getElementById("investments-total"),
     investmentsBody: document.getElementById("investments-body"),
@@ -698,6 +700,32 @@
     return out;
   }
 
+  // Month by month: newest first; a month with missing statements says so in "Covered".
+  function renderTrends(data) {
+    const worth = new Map(((data && data.net_worth) || []).map((p) => [p.month, p]));
+    const flow = new Map(((data && data.cash_flow) || []).map((p) => [p.month, p]));
+    const months = [...new Set([...worth.keys(), ...flow.keys()])].sort().reverse();
+    els.trendsCard.hidden = months.length === 0;
+    clearNode(els.trendsBody);
+    for (const month of months) {
+      const w = worth.get(month);
+      const f = flow.get(month);
+      const tr = createEl("tr");
+      tr.appendChild(createEl("td", "", formatMonthLong(month)));
+      tr.appendChild(createEl("td", "col-right money", w ? formatCents(w.net_worth_cents) : ""));
+      const partial = w && w.accounts_covered < w.accounts_open;
+      tr.appendChild(createEl("td", partial ? "col-right text-muted" : "col-right", w ? `${w.accounts_covered}/${w.accounts_open}` : ""));
+      tr.appendChild(createEl("td", "col-right money", f ? formatCents(f.income_cents) : ""));
+      tr.appendChild(createEl("td", "col-right money", f ? formatCents(f.spending_cents) : ""));
+      tr.appendChild(createEl("td", "col-right money", f ? formatCents(f.net_cents) : ""));
+      els.trendsBody.appendChild(tr);
+    }
+  }
+
+  async function loadTrends() {
+    renderTrends(await apiFetch("/api/trends?months=12").catch(() => null));
+  }
+
   // Investments: one table per account, positions largest first, from the newest statement.
   function renderInvestments(data) {
     const accounts = (data && data.accounts) || [];
@@ -823,6 +851,7 @@
     renderDataCheck();
     loadSaveTrack();
     loadInvestments();
+    loadTrends();
 
     // Hero Safe-to-Spend
     els.heroSafeAmount.textContent = formatCents(d.safe_to_spend_cents);
