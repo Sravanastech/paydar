@@ -589,3 +589,9 @@ def test_blocked_names_match_whole_words_only() -> None:
         _clean_payload("Should I pay Mark's share?"), blocklist_terms=("Mark",)
     )
     assert [v.rule for v in caught.violations] == ["blocklist_term"]
+
+
+def test_blocked_names_still_match_joined_by_underscores_or_plural() -> None:
+    for text in ("Ask acme_corp about it", "Did the Acmes pay?", "acme-2026 invoice"):
+        result = verify_no_leaks(_clean_payload(text), blocklist_terms=("Acme",))
+        assert [v.rule for v in result.violations] == ["blocklist_term"], text
