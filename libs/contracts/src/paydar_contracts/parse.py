@@ -13,6 +13,8 @@ AccountType = Literal[
     "savings",
     "cash",
     "brokerage_cash",
+    "brokerage",
+    "retirement",
     "credit_card",
     "loan",
     "mortgage",
@@ -99,6 +101,25 @@ class ParsedRow(_FrozenModel):
     source_page: int | None = None
 
 
+SecurityType = Literal["stock", "fund", "bond", "option", "crypto", "cash", "other"]
+INVESTMENT_ACCOUNT_TYPES: frozenset[str] = frozenset({"brokerage", "retirement"})
+
+
+class ParsedHolding(_FrozenModel):
+    """One position (or the cash line) of an investment account on the statement date.
+
+    Quantities and prices are exact decimal strings; money is integer cents.
+    """
+
+    symbol: str | None = Field(default=None, max_length=32)
+    description: str = Field(min_length=1, max_length=200)
+    security_type: SecurityType = "other"
+    quantity: str = Field(pattern=r"^-?\d+(\.\d+)?$", max_length=40)
+    unit_price: str | None = Field(default=None, pattern=r"^-?\d+(\.\d+)?$", max_length=40)
+    market_value_cents: int
+    cost_basis_cents: int | None = None
+
+
 class ParsedStatement(_FrozenModel):
     account_hint: AccountHint
     period_start: date
@@ -110,6 +131,9 @@ class ParsedStatement(_FrozenModel):
     rows: list[ParsedRow]
     # Holder name(s) as printed on the statement header; PII, vault-only. Empty for OFX/CSV.
     holder_names_hint: tuple[str, ...] = ()
+    # Investment accounts only: every position plus one "cash" line, as of period_end.
+    # Their sum is the account's value; rows hold cash events only (income, transfers, fees).
+    holdings: list[ParsedHolding] = Field(default_factory=list)
 
 
 class ParseResult(_FrozenModel):

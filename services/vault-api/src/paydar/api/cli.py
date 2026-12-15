@@ -146,6 +146,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "savings",
             "cash",
             "brokerage_cash",
+            "brokerage",
+            "retirement",
             "credit_card",
             "loan",
             "mortgage",

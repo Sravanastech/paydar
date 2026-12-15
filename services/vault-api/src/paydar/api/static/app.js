@@ -3435,7 +3435,7 @@
    * ------------------------------------------------------------------------ */
 
   const NEW_ACCOUNT_VALUE = "__new_account__";
-  const ACCOUNT_TYPE_CHOICES = ["checking", "savings", "credit_card", "loan", "mortgage", "cash", "brokerage_cash"];
+  const ACCOUNT_TYPE_CHOICES = ["checking", "savings", "credit_card", "loan", "mortgage", "cash", "brokerage_cash", "brokerage", "retirement"];
 
   async function loadAccountReview() {
     const epoch = state.lockEpoch;

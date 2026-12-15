@@ -18,6 +18,8 @@ class AccountType(StrEnum):
     SAVINGS = "savings"
     CASH = "cash"
     BROKERAGE_CASH = "brokerage_cash"
+    BROKERAGE = "brokerage"
+    RETIREMENT = "retirement"
     CREDIT_CARD = "credit_card"
     LOAN = "loan"
     MORTGAGE = "mortgage"

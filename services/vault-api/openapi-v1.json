@@ -304,6 +304,8 @@
               "savings",
               "cash",
               "brokerage_cash",
+              "brokerage",
+              "retirement",
               "credit_card",
               "loan",
               "mortgage"
@@ -732,6 +734,8 @@
               "savings",
               "cash",
               "brokerage_cash",
+              "brokerage",
+              "retirement",
               "credit_card",
               "loan",
               "mortgage"
