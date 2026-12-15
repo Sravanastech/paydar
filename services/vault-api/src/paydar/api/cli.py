@@ -179,6 +179,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=3000)
     p_serve.add_argument("--profiles-dir", default=None, help="Override CSV profiles directory")
+    p_serve.add_argument(
+        "--watch-seconds",
+        type=float,
+        default=30.0,
+        help="Scan new Inbox files every N seconds while unlocked (0 turns it off)",
+    )
     p_serve.add_argument("--home", default=argparse.SUPPRESS, help=_HOME_HELP)
 
     p_doctor = sub.add_parser("doctor", help="Run environment and vault safety diagnostics")
@@ -310,12 +316,18 @@ def _cmd_serve(paths: PaydarPaths, args: argparse.Namespace) -> int:
         )
         return 2
     profiles_dir = Path(args.profiles_dir).resolve() if args.profiles_dir else _DEFAULT_PROFILES_DIR
-    app = create_app(paths, profiles_dir=profiles_dir)
+    app = create_app(paths, profiles_dir=profiles_dir, watch_seconds=max(0.0, args.watch_seconds))
+    watcher = getattr(app.state, "inbox_watcher", None)
     # Two entry points (launcher vs venv) once pointed at different homes; always say which one.
     vault_state = "existing vault" if paths.enc_db_path.exists() else "no vault yet"
     print(f"Paydar home: {paths.root} ({vault_state})")
     print(f"Drop statements into: {paths.inbox}")
     print(f"Open: http://{args.host}:{args.port}")
+    if watcher is not None:
+        print(
+            f"Inbox watch: new files import on their own while unlocked (every {args.watch_seconds:g}s)"
+        )
+        watcher.start()
     lock = _serve_lock_path(paths)
     lock.parent.mkdir(parents=True, exist_ok=True)
     lock.write_text(str(os.getpid()), encoding="utf-8")
@@ -327,6 +339,8 @@ def _cmd_serve(paths: PaydarPaths, args: argparse.Namespace) -> int:
         # allowlist.
         uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     finally:
+        if watcher is not None:
+            watcher.stop()
         lock.unlink(missing_ok=True)
     return 0
 
