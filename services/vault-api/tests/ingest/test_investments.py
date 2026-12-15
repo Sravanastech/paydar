@@ -41,7 +41,7 @@ def test_holdings_math_and_cash_events_are_stored(tmp_path: Path) -> None:
             held = repos.list_holdings(statement_id=stmt.statement_id)
             txs = repos.list_transactions()
         assert (acct.account_type, acct.account_class, acct.last4) == ("brokerage", "asset", "4321")
-        assert (stmt.recon_status, stmt.closing_balance_cents) == ("reconciled", 612_849)
+        assert (stmt.recon_status, stmt.closing_balance_cents) == ("pending", 612_849)
         assert sum(h.market_value_cents for h in held) == 612_849
         assert {h.symbol for h in held} == {"EXMP", "EXTMX", None}
         assert sorted(t.amount_cents for t in txs) == [-250, 1_234, 100_000]

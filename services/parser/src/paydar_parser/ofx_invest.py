@@ -215,7 +215,8 @@ def parse_investment_statements(body: str, *, institution_key: str) -> list[Pars
                 closing_balance_cents=sum(h.market_value_cents for h in holdings)
                 if holdings
                 else None,
-                balance_source="statement" if holdings else "none",
+                # Summed from the positions, not printed: nothing independent to reconcile against.
+                balance_source="running_balance" if holdings else "none",
                 rows=_rows(block, securities),
                 holdings=holdings,
             )

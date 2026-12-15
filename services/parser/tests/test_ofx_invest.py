@@ -66,3 +66,8 @@ def test_a_short_position_is_a_negative_holding() -> None:
     (stmt,) = _parse(data).statements  # type: ignore[attr-defined]
     exmp = next(h for h in stmt.holdings if h.symbol == "EXMP")
     assert (exmp.quantity, exmp.market_value_cents) == ("-15", -281_135)
+
+
+def test_the_value_is_worked_out_from_positions_not_printed() -> None:
+    (stmt,) = _parse(_FIX.read_bytes()).statements  # type: ignore[attr-defined]
+    assert stmt.balance_source == "running_balance"

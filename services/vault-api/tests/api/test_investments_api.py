@@ -32,6 +32,6 @@ def test_investments_endpoint(tmp_path: Path) -> None:
     assert (acct["account_type"], acct["as_of"], acct["recon_status"]) == (
         "brokerage",
         "2026-07-31",
-        "reconciled",
+        "pending",
     )
     assert [h["symbol"] for h in acct["holdings"]] == ["EXTMX", "EXMP", None]

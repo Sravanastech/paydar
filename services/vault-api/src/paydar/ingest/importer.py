@@ -318,10 +318,10 @@ def _reconcile_statement(
 ) -> ReconResult:
     """Bank and card statements: opening + rows = closing. Investments: positions add up."""
     if stmt.holdings:
-        # Investments: market moves break opening + activity = closing; check the positions.
-        return reconcile_positions(
-            stmt.closing_balance_cents, [h.market_value_cents for h in stmt.holdings]
-        )
+        # Investments: market moves break opening + activity = closing; check the positions
+        # against a total the statement printed. A total summed from them proves nothing.
+        printed = stmt.closing_balance_cents if stmt.balance_source == "statement" else None
+        return reconcile_positions(printed, [h.market_value_cents for h in stmt.holdings])
     recon_rows = tuple(
         ReconRow(
             amount_cents=r.amount_cents,
