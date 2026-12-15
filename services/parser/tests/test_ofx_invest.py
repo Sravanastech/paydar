@@ -51,3 +51,11 @@ def test_bank_files_still_parse_without_holdings() -> None:
     (stmt,) = _parse(bank.read_bytes()).statements  # type: ignore[attr-defined]
     assert stmt.holdings == []
     assert stmt.account_hint.account_type == "checking"
+
+
+def test_a_reversed_dividend_takes_money_away() -> None:
+    data = _FIX.read_bytes().replace(
+        b"<INCOMETYPE>DIV<TOTAL>12.34", b"<INCOMETYPE>DIV<TOTAL>-12.34"
+    )
+    (stmt,) = _parse(data).statements  # type: ignore[attr-defined]
+    assert [r.amount_cents for r in stmt.rows if r.kind_hint == "interest"] == [-1_234]

@@ -158,7 +158,7 @@ def _rows(block: str, securities: dict[str, tuple[str | None, str]]) -> list[Par
         rows.append(
             _event(
                 tran,
-                amount=abs(total),
+                amount=total,  # a negative TOTAL is a reversal and takes money away
                 description=f"{word} {ticker or name}".strip(),
                 kind="interest",
             )
