@@ -578,3 +578,14 @@ def test_compute_financial_health_flags_fee_drag_wants_savings_runway_review_and
         assert "emergency_fund_liquidity" in topic_ids
     finally:
         vault.lock()
+
+
+def test_blocked_names_match_whole_words_only() -> None:
+    clean = verify_no_leaks(
+        _clean_payload("Is the market good? I remarked on it."), blocklist_terms=("Mark",)
+    )
+    assert clean.passed is True
+    caught = verify_no_leaks(
+        _clean_payload("Should I pay Mark's share?"), blocklist_terms=("Mark",)
+    )
+    assert [v.rule for v in caught.violations] == ["blocklist_term"]

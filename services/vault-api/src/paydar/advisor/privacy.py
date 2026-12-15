@@ -211,7 +211,8 @@ def verify_no_leaks(
 
     for idx, term in enumerate(blocklist_terms, start=1):
         cleaned = term.strip()
-        if cleaned and cleaned.casefold() in lowered:
+        # Whole words only: the name "Mark" must not block the word "market".
+        if cleaned and re.search(rf"(?<!\w){re.escape(cleaned.casefold())}(?!\w)", lowered):
             violations.append(
                 LeakViolation(
                     rule="blocklist_term",
