@@ -82,7 +82,11 @@ def read_grid(data: bytes) -> Grid:
     rows: dict[str, int] = {}
     sections: dict[str, int] = {}
     for row in sheet.iter(f"{_M}row"):
-        r = int(row.get("r", "0"))
+        raw = row.get("r", "0")
+        if not raw.isdigit():
+            msg = "The sheet has a row with a broken row number."
+            raise GridError(msg)
+        r = int(raw)
         for cell in row.iter(f"{_M}c"):
             match = _REF.match(cell.get("r", ""))
             text = _text(cell).strip()

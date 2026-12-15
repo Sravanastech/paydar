@@ -112,3 +112,14 @@ def test_refuses_templates_it_cannot_fill_safely() -> None:
         fill_grid(_template(formula=True), {})
     with pytest.raises(GridError, match="workbook"):
         read_grid(b"not a zip")
+
+
+def test_a_broken_row_number_is_a_grid_error() -> None:
+    src = zipfile.ZipFile(io.BytesIO(_template()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as book:
+        for name in src.namelist():
+            data = src.read(name)
+            book.writestr(name, data.replace(b'<row r="1">', b'<row r="one">'))
+    with pytest.raises(GridError, match="row"):
+        read_grid(out.getvalue())
