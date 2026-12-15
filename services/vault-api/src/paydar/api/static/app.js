@@ -84,6 +84,9 @@
     forecastThreshold: document.getElementById("forecast-threshold"),
     forecastEvents: document.getElementById("forecast-events"),
     dataCheckPill: document.getElementById("data-check-pill"),
+    investmentsCard: document.getElementById("investments-card"),
+    investmentsTotal: document.getElementById("investments-total"),
+    investmentsBody: document.getElementById("investments-body"),
     saveTrackStatus: document.getElementById("savetrack-status"),
     saveTrackRun: document.getElementById("savetrack-run"),
     saveTrackForm: document.getElementById("savetrack-form"),
@@ -695,6 +698,49 @@
     return out;
   }
 
+  // Investments: one table per account, positions largest first, from the newest statement.
+  function renderInvestments(data) {
+    const accounts = (data && data.accounts) || [];
+    els.investmentsCard.hidden = accounts.length === 0;
+    clearNode(els.investmentsBody);
+    if (!accounts.length) return;
+    els.investmentsTotal.textContent = formatCents(data.total_cents);
+    for (const acct of accounts) {
+      const head = createEl("p", "mono-subtle");
+      const check = acct.recon_status === "reconciled" ? "math checks out" : "math not confirmed";
+      head.textContent = `${acct.label} · ${formatCents(acct.value_cents)} · as of ${formatShortDate(acct.as_of, true)} · ${check}`;
+      els.investmentsBody.appendChild(head);
+      const wrap = createEl("div", "table-wrap");
+      const table = createEl("table", "data-table");
+      const thead = createEl("thead");
+      const hr = createEl("tr");
+      for (const [label, right] of [["Holding", false], ["Quantity", true], ["Price", true], ["Value", true], ["Share", true]]) {
+        hr.appendChild(createEl("th", right ? "col-right" : "", label));
+      }
+      thead.appendChild(hr);
+      table.appendChild(thead);
+      const tbody = createEl("tbody");
+      for (const h of acct.holdings) {
+        const tr = createEl("tr");
+        const name = h.symbol ? `${h.symbol} · ${h.description}` : h.description;
+        const share = acct.value_cents ? `${((h.market_value_cents / acct.value_cents) * 100).toFixed(1)}%` : "";
+        tr.appendChild(createEl("td", "", name));
+        tr.appendChild(createEl("td", "col-right money", h.security_type === "cash" ? "" : h.quantity));
+        tr.appendChild(createEl("td", "col-right money", h.unit_price ? `$${h.unit_price}` : ""));
+        tr.appendChild(createEl("td", "col-right money", formatCents(h.market_value_cents)));
+        tr.appendChild(createEl("td", "col-right money", share));
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      wrap.appendChild(table);
+      els.investmentsBody.appendChild(wrap);
+    }
+  }
+
+  async function loadInvestments() {
+    renderInvestments(await apiFetch("/api/investments").catch(() => null));
+  }
+
   // SaveTrack: pick the template once, then one click writes a dated, filled copy next to it.
   function renderSaveTrack(info) {
     const name = info && info.template_name;
@@ -776,6 +822,7 @@
     if (!d) return;
     renderDataCheck();
     loadSaveTrack();
+    loadInvestments();
 
     // Hero Safe-to-Spend
     els.heroSafeAmount.textContent = formatCents(d.safe_to_spend_cents);
