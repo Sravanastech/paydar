@@ -81,6 +81,16 @@ _LOAN_RE = re.compile(
     r"|unpaid\s+principal|loan\s+balance|loan\s+number|payment\s+detail)\b",
     re.IGNORECASE,
 )
+_RETIREMENT_RE = re.compile(
+    r"\b(?:(?:traditional|roth|rollover|sep|simple)\s+ira|401\s*\(k\)\s+plan|403\s*\(b\)"
+    r"|netbenefits|retirement\s+savings\s+statement)",
+    re.IGNORECASE,
+)
+_INVESTMENT_RE = re.compile(
+    r"\b(?:investment\s+report|brokerage\s+account|portfolio\s+value"
+    r"|(?:beginning|ending)\s+account\s+value|robinhood\s+securities)\b",
+    re.IGNORECASE,
+)
 _SAVINGS_RE = re.compile(r"\bsavings\b", re.IGNORECASE)
 _CHECKING_RE = re.compile(r"\bchecking\b", re.IGNORECASE)
 
@@ -326,10 +336,18 @@ def _detect_account_type(
     header_text: str, institution_key: str = "pdf_generic"
 ) -> tuple[AccountType, AccountTypeSource]:
     """Return the account type and whether the statement said so or it is a fallback guess."""
-    if _CREDIT_CARD_RE.search(header_text):
-        return "credit_card", "detected"
-    if _LOAN_RE.search(header_text):
-        return "loan", "detected"
+    # In order: card and loan wording first; retirement and investment before savings and
+    # checking, because a retirement statement says "savings" and a brokerage one may
+    # mention a checking feature.
+    ordered: tuple[tuple[re.Pattern[str], AccountType], ...] = (
+        (_CREDIT_CARD_RE, "credit_card"),
+        (_LOAN_RE, "loan"),
+        (_RETIREMENT_RE, "retirement"),
+        (_INVESTMENT_RE, "brokerage"),
+    )
+    for pattern, account_type in ordered:
+        if pattern.search(header_text):
+            return account_type, "detected"
     if _SAVINGS_RE.search(header_text) and not _CHECKING_RE.search(header_text):
         return "savings", "detected"
     if _CHECKING_RE.search(header_text):
