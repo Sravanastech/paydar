@@ -741,6 +741,7 @@ class Repos:
         display_label: str | None = None,
         include_in_sts: bool | None = None,
         is_active: bool | None = None,
+        account_type: str | None = None,
     ) -> AccountRow | None:
         existing = self.get_account(account_id)
         if existing is None:
@@ -748,7 +749,7 @@ class Repos:
         self._conn.execute(
             """
             UPDATE accounts
-            SET display_label = ?, include_in_sts = ?, is_active = ?
+            SET display_label = ?, include_in_sts = ?, is_active = ?, account_type = ?
             WHERE account_id = ?
             """,
             (
@@ -757,6 +758,7 @@ class Repos:
                 if (include_in_sts if include_in_sts is not None else existing.include_in_sts)
                 else 0,
                 1 if (is_active if is_active is not None else existing.is_active) else 0,
+                account_type if account_type is not None else existing.account_type,
                 account_id,
             ),
         )

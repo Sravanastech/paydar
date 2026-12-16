@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import cast
 
-from paydar_contracts.parse import AccountHint
+from paydar_contracts.parse import AccountHint, AccountType
 
-from paydar.store.repos import AccountRow, NewAccount
+from paydar.store.repos import AccountRow, NewAccount, Repos
 
 _LIABILITY_TYPES: frozenset[str] = frozenset({"credit_card", "loan", "mortgage"})
 
@@ -137,3 +138,39 @@ def resolve_account(hint: AccountHint, accounts: Sequence[AccountRow]) -> Accoun
     if len(by_inst_type) == 1:
         return by_inst_type[0]
     return None
+
+
+class AccountTypeChangeError(ValueError):
+    """The new type would move an account between assets and liabilities."""
+
+
+def change_account_type(repos: Repos, account_id: str, account_type: str) -> AccountRow | None:
+    """Correct an account's type; None when there is no such account.
+
+    Only within its class: a statement's balances were read with an asset's or a liability's
+    sign, so moving across needs a re-import, not a relabel. A label Paydar built from the
+    old type follows the new one; a label the owner chose is kept.
+    """
+    acct = repos.get_account(account_id)
+    if acct is None:
+        return None
+    if account_class_for_type(account_type) != acct.account_class:
+        msg = "An account cannot move between assets and liabilities; re-import it instead."
+        raise AccountTypeChangeError(msg)
+    old_label = build_display_label(
+        AccountHint(
+            institution_key=acct.institution_key,
+            account_type=cast("AccountType", acct.account_type),
+            last4=acct.last4,
+        )
+    )
+    label = None
+    if acct.display_label == old_label:
+        label = build_display_label(
+            AccountHint(
+                institution_key=acct.institution_key,
+                account_type=cast("AccountType", account_type),
+                last4=acct.last4,
+            )
+        )
+    return repos.update_account(account_id, account_type=account_type, display_label=label)
