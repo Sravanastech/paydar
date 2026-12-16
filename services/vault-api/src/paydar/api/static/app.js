@@ -1526,6 +1526,39 @@
     return { cls: "pill pill-muted", label: status ? formatAccountType(status) : "No Statements" };
   }
 
+  // A wrong guess can be corrected, but only within its side: stored balances carry the sign.
+  const ASSET_TYPES = ["checking", "savings", "cash", "brokerage_cash", "brokerage", "retirement"];
+  const LIABILITY_TYPES = ["credit_card", "loan", "mortgage"];
+
+  function accountTypeSelect(acc) {
+    const choices = acc.account_class === "liability" ? LIABILITY_TYPES : ASSET_TYPES;
+    const select = createEl("select", "review-select");
+    select.setAttribute("aria-label", `Account type for ${acc.display_label}`);
+    for (const t of choices) {
+      const opt = createEl("option", null, formatAccountType(t));
+      opt.value = t;
+      opt.selected = t === acc.account_type;
+      select.appendChild(opt);
+    }
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      try {
+        await apiFetch(`/api/accounts/${encodeURIComponent(acc.account_id)}`, {
+          method: "PATCH",
+          body: { account_type: select.value },
+        });
+        showToast(`${acc.display_label} is now ${formatAccountType(select.value)}.`, "emerald");
+        await loadUnlockedData();
+      } catch (err) {
+        select.value = acc.account_type;
+        showToast(err.message || "Could not change the account type.", "rose");
+      } finally {
+        select.disabled = false;
+      }
+    });
+    return select;
+  }
+
   function renderAccountsAndStatements() {
     const d = state.dashboard;
     if (!d) return;
@@ -1568,7 +1601,7 @@
         tr.appendChild(nameTd);
 
         const typeTd = document.createElement("td");
-        typeTd.appendChild(createEl("span", "pill", formatAccountType(acc.account_type || acc.account_class)));
+        typeTd.appendChild(accountTypeSelect(acc));
         tr.appendChild(typeTd);
 
         const reconTd = document.createElement("td");
