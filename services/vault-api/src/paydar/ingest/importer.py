@@ -16,6 +16,7 @@ from paydar_contracts.clock import utc_ts
 from paydar_contracts.folder import PaydarPaths
 from paydar_contracts.ids import new_ulid
 from paydar_contracts.parse import (
+    INVESTMENT_ACCOUNT_TYPES,
     AttentionReason,
     FileMeta,
     ImportOutcome,
@@ -317,7 +318,7 @@ def _reconcile_statement(
     stmt: ParsedStatement, acct: AccountRow, opening_cents: int | None
 ) -> ReconResult:
     """Bank and card statements: opening + rows = closing. Investments: positions add up."""
-    if stmt.holdings:
+    if stmt.holdings or acct.account_type in INVESTMENT_ACCOUNT_TYPES:
         # Investments: market moves break opening + activity = closing; check the positions
         # against a total the statement printed. A total summed from them proves nothing.
         printed = stmt.closing_balance_cents if stmt.balance_source == "statement" else None
