@@ -1,6 +1,31 @@
 {
   "components": {
     "schemas": {
+      "AccountTypeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_type": {
+            "enum": [
+              "checking",
+              "savings",
+              "cash",
+              "brokerage_cash",
+              "brokerage",
+              "retirement",
+              "credit_card",
+              "loan",
+              "mortgage"
+            ],
+            "title": "Account Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_type"
+        ],
+        "title": "AccountTypeBody",
+        "type": "object"
+      },
       "AdvisorApproveBody": {
         "additionalProperties": false,
         "properties": {
@@ -1150,6 +1175,57 @@
           }
         },
         "summary": "Post Accounts"
+      }
+    },
+    "/api/v1/accounts/{account_id}": {
+      "patch": {
+        "operationId": "patch_account_api_v1_accounts__account_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountTypeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Patch Account Api V1 Accounts  Account Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Account"
       }
     },
     "/api/v1/advisor/approve": {

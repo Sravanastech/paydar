@@ -46,7 +46,7 @@ from paydar.crypto.envelope import InvalidPassphrase, KdfParams
 from paydar.crypto.lockstate import VaultLocked
 from paydar.crypto.throttle import UnlockThrottled
 from paydar.ingest.absorb import scan_and_import_inbox
-from paydar.ingest.accounts import new_account_for
+from paydar.ingest.accounts import AccountTypeChangeError, change_account_type, new_account_for
 from paydar.ingest.watcher import InboxWatcher
 from paydar.insights.alerts import refresh_alerts
 from paydar.insights.investments import latest_investments
@@ -129,6 +129,10 @@ class CreateAccountBody(_StrictBody):
     institution_key: str = Field(min_length=1, max_length=80)
     account_type: AccountType
     last4: str | None = Field(default=None, pattern=r"^\d{4}$")
+
+
+class AccountTypeBody(_StrictBody):
+    account_type: AccountType
 
 
 class InboxScanBody(_StrictBody):
@@ -637,6 +641,25 @@ def create_app(  # noqa: PLR0915
             "account_type": acct.account_type,
             "last4": acct.last4,
             "include_in_sts": acct.include_in_sts,
+        }
+
+    @api.patch("/accounts/{account_id}")
+    def patch_account(account_id: str, body: AccountTypeBody) -> dict[str, Any]:
+        vault = state.require_unlocked()
+        try:
+            with vault.write() as conn:
+                acct = change_account_type(Repos(conn), account_id, body.account_type)
+        except VaultLocked as exc:
+            raise HTTPException(status_code=423, detail="Vault is locked") from exc
+        except AccountTypeChangeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if acct is None:
+            raise HTTPException(status_code=404, detail="No such account")
+        return {
+            "account_id": acct.account_id,
+            "display_label": acct.display_label,
+            "account_class": acct.account_class,
+            "account_type": acct.account_type,
         }
 
     scan_lock = threading.Lock()
