@@ -202,3 +202,19 @@ def test_guessed_type_with_printed_number_finds_owner_account_of_another_type(
         assert resolve_account(card_hint, _accounts(vault)) is None  # never across class
     finally:
         vault.lock()
+
+
+def test_an_account_whose_type_the_owner_corrected_still_matches_by_number(
+    tmp_path: Path,
+) -> None:
+    vault = _vault(tmp_path)
+    try:
+        _add(vault, "fidelity", "brokerage", "1234")  # was read as checking, then corrected
+        hint = AccountHint(institution_key="fidelity", account_type="checking", last4="1234")
+        acct = resolve_account(hint, _accounts(vault))
+        assert acct is not None
+        assert acct.account_type == "brokerage"
+        card = AccountHint(institution_key="fidelity", account_type="credit_card", last4="1234")
+        assert resolve_account(card, _accounts(vault)) is None  # never across sides
+    finally:
+        vault.lock()

@@ -86,6 +86,27 @@ def _match_guessed_type(
     return True, same_bank[0] if len(same_bank) == 1 else None
 
 
+def _match_by_number(hint: AccountHint, active: list[AccountRow]) -> AccountRow | None:
+    """Rules 2 and 2b: a printed number, by type, else on the same side at the same bank."""
+    by_last4 = [
+        acct
+        for acct in active
+        if acct.account_type == hint.account_type and acct.last4 == hint.last4
+    ]
+    if by_last4:
+        return by_last4[0] if len(by_last4) == 1 else None
+    # The owner may have corrected the type: same bank, same number, same side.
+    acct_class = account_class_for_type(hint.account_type)
+    corrected = [
+        acct
+        for acct in active
+        if acct.institution_key == hint.institution_key
+        and acct.last4 == hint.last4
+        and acct.account_class == acct_class
+    ]
+    return corrected[0] if len(corrected) == 1 else None
+
+
 def resolve_account(hint: AccountHint, accounts: Sequence[AccountRow]) -> AccountRow | None:
     """Resolve an AccountHint to a unique active AccountRow.
 
@@ -100,6 +121,9 @@ def resolve_account(hint: AccountHint, accounts: Sequence[AccountRow]) -> Accoun
     1) Exact ``(institution_key, account_type, last4)`` among active accounts.
     2) If ``hint.last4`` is present: unique active ``(account_type, last4)``
        across institutions.
+    2b) If ``hint.last4`` is present and no account has that type: the unique active
+       account at that institution with that ``last4`` and the same class (a type the
+       owner corrected).
     3) If ``hint.last4`` is ``None``: unique active ``(institution_key, account_type)``.
     4) Otherwise ``None``.
     """
@@ -121,14 +145,7 @@ def resolve_account(hint: AccountHint, accounts: Sequence[AccountRow]) -> Accoun
         return exact[0]
 
     if hint.last4 is not None:
-        by_last4 = [
-            acct
-            for acct in active
-            if acct.account_type == hint.account_type and acct.last4 == hint.last4
-        ]
-        if len(by_last4) == 1:
-            return by_last4[0]
-        return None
+        return _match_by_number(hint, active)
 
     by_inst_type = [
         acct
