@@ -504,3 +504,18 @@ def test_needs_attention_never_overwrites_same_name(tmp_path: Path) -> None:
         _move_to_needs_attention(src, target, "unsupported_format")
     pdfs = sorted(p.read_bytes() for p in target.glob("*.pdf"))
     assert pdfs == [b"first", b"second"]
+
+
+def test_brokerage_activity_is_classified_without_review() -> None:
+    cases = {
+        "ALPHABET INC CAP STK CL A 02079K305 You Bought": "internal_transfer",
+        "APPLE INC You Sold": "internal_transfer",
+        "REINVESTMENT FIDELITY GOVERNMENT MONEY MARKET": "internal_transfer",
+        "DIVIDEND RECEIVED VANGUARD TOTAL STOCK MKT": "inv_dividends_interest",
+        "Dividend EXMP": "inv_dividends_interest",
+        "LONG-TERM CAP GAIN EXAMPLE FUND": "inv_dividends_interest",
+        "Margin interest": "fees_interest",
+    }
+    for text, expected in cases.items():
+        category, source, needs_review, _ = categorize_description(text, text)
+        assert (category, source, needs_review) == (expected, "system_rule", False), text

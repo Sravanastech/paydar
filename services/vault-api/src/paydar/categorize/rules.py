@@ -11,6 +11,16 @@ from paydar.store.vault import Vault
 RuleRow = CategorizationRuleRow
 
 SYSTEM_MERCHANT_RULES: tuple[tuple[str, str, str], ...] = (
+    # Brokerage activity (Fidelity wording; the investment OFX reader's own wording).
+    # A buy, sell or reinvestment turns cash into shares or back: not spending or income.
+    ("YOU BOUGHT", "contains", "internal_transfer"),
+    ("YOU SOLD", "contains", "internal_transfer"),
+    ("REINVESTMENT", "contains", "internal_transfer"),
+    ("DIVIDEND RECEIVED", "contains", "inv_dividends_interest"),
+    ("DIVIDEND ", "prefix", "inv_dividends_interest"),
+    ("CAP GAIN", "contains", "inv_dividends_interest"),
+    ("INTEREST EARNED", "contains", "inv_dividends_interest"),
+    ("MARGIN INTEREST", "contains", "fees_interest"),
     # Income & Side Hustle
     ("DIRECT DEPOSIT", "contains", "income_paycheck"),
     ("PAYROLL", "contains", "income_paycheck"),
